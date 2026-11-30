@@ -135,7 +135,8 @@ try:
 except ValueError:
     istore_mode = -1
 want = "istore" if istore_mode & 1 else "http"
-r = dexec(CORE, "ss", "-tlnp", "sport = :5000")
+# as gromox: ss shows no process names to root without CAP_SYS_PTRACE
+r = dexec(CORE, "runuser", "-u", "gromox", "--", "ss", "-tlnp", "sport = :5000")
 check(f"Information Store (exmdb :5000) served by gromox-{want}", f'(("{want}"' in r.stdout,
       f"istore_standalone={gxcfg.get('istore_standalone')} " + r.stdout.strip().replace("\n", " | ")[-200:])
 check("gromox.cfg host_id is the FQDN (Information Store schema upgrades)", gxcfg.get("host_id") == FQDN, gxcfg.get("host_id", ""))
