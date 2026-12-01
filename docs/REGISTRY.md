@@ -6,7 +6,7 @@ grommunio publishes the images and the Helm chart on
 | Path | Access | Content |
 |---|---|---|
 | `community/gromox-{core,archive,office}` | public, no login | built from the grommunio community packages |
-| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates (`mariadb/Dockerfile`), used by the Helm chart |
+| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates, reduced to what MariaDB needs at run time (`mariadb/Dockerfile`); used by the Helm chart |
 | `community/charts/grommunio` | public | Helm chart (OCI) |
 | `supported/gromox-{core,archive,office}` | grommunio subscription credentials | built from the grommunio supported packages |
 
