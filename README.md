@@ -220,7 +220,7 @@ Document editing and file sync:
 
 | Variable | Description |
 |----------|-------------|
-| `ENABLE_KEYCLOAK` | `true` to enable Keycloak integration |
+| `ENABLE_KEYCLOAK` | `true` to enable the integration with a Keycloak server that you run (the images do not contain one) |
 | `KEYCLOAK_REALM` | Keycloak realm name |
 | `KEYCLOAK_URL` | Keycloak server URL |
 | `KEYCLOAK_CLIENT_ID` | OAuth client ID |

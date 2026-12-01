@@ -335,7 +335,11 @@ fi
 
 # gromox-event runs as gromox (like its unit) and needs its queue
 chown -R gromox:gromox /var/lib/gromox/queue 2>/dev/null || true
-chown grodav:grodav /var/lib/grommunio-dav 2>/dev/null || true
+# grodav and grosync have fixed IDs (sysusers.conf); the "2026.11-" builds from
+# 202612172017 on had the two swapped. Take back what such a build wrote.
+chown -R grodav:grodav /var/lib/grommunio-dav /var/log/grommunio-dav 2>/dev/null || true
+chown -R grosync:grosync /var/log/grommunio-sync 2>/dev/null || true
+chgrp -R grosync /etc/grommunio-sync 2>/dev/null || true
 
 # ── Postfix ───────────────────────────────────────────────────────
 # _utf8mb4 introducer + explicit collation: the gromox columns are ascii and

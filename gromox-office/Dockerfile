@@ -9,7 +9,21 @@ FROM opensuse/leap:16.1
 
 ARG GROMMUNIO_REPO=openSUSE_Leap_16.1
 
-RUN zypper -n install -y \
+# Accounts with the fixed IDs of sysusers.conf, before any package creates them
+RUN --mount=type=bind,source=gromox-office/sysusers.conf,target=/tmp/sysusers.conf \
+    /usr/sbin/sysusers2shadow < /tmp/sysusers.conf
+
+# Patches released since the base image was built. Not "zypper update": it
+# changes a current base image as well.
+# --with-interactive: patches that suggest a reboot are skipped without it.
+# Exit status 102: reboot suggested, 103: zypper itself was patched, run again.
+RUN zypper -n ref && \
+    for pass in 1 2 3; do \
+      zypper -n patch --no-recommends --with-interactive; rc=$?; \
+      case $rc in 0|102) break ;; 103) ;; *) exit $rc ;; esac; \
+    done && \
+    { [ "$rc" != 103 ] || { echo "zypper patch still returns 103 after 3 passes" >&2; exit 1; }; } && \
+    zypper -n install -y \
         iproute2    \
         curl    \
         patterns-base-base \
@@ -69,8 +83,28 @@ RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
     { [ ! -s /run/secrets/grommunio_repo ] || install -m 0600 /run/secrets/grommunio_repo /etc/zypp/credentials.d/grommunio; } && \
     zypper -n install -y python313-pip && \
-    pip3.13 install --no-cache-dir supervisor && \
     zypper clean -a
+# pip in a step of its own: only zypper needs the repository credentials
+RUN pip3.13 install --no-cache-dir supervisor
+
+# No package is installed after this point: accounts must match sysusers.conf
+RUN --mount=type=bind,source=gromox-office/sysusers.conf,target=/tmp/sysusers.conf \
+    awk -v conf=gromox-office/sysusers.conf ' \
+      FILENAME == "/etc/group"  { split($0, f, ":"); have["g " f[1]] = f[3]; line["g " f[1]] = "g " f[1] " " f[3]; next } \
+      FILENAME == "/etc/passwd" { split($0, f, ":"); have["u " f[1]] = f[3] ":" f[4]; \
+                                  line["u " f[1]] = sprintf("u %s %s:%s \"%s\" %s %s", f[1], f[3], f[4], f[5], f[6], f[7]); next } \
+      $1 == "u!"                { printf "ERROR: %s: \"u! %s\" is not supported, write a \"u\" line\n", conf, $2; rc = 1; listed["u " $2] = 1; next } \
+      $1 == "u" && $3 !~ /^[0-9]+:[0-9]+$/ { \
+                                  printf "ERROR: %s: \"u %s\" needs UID:GID\n", conf, $2; rc = 1; listed["u " $2] = 1; next } \
+      $1 == "g" || $1 == "u"    { want[$1 " " $2] = $3; listed[$1 " " $2] = 1 } \
+      END { \
+        PROCINFO["sorted_in"] = "@ind_str_asc"; \
+        for (k in want) if (!(k in have) || have[k] != want[k]) { \
+          printf "ERROR: %s pins \"%s\" to %s, the image has %s\n", conf, k, want[k], (k in have) ? have[k] : "no such entry"; rc = 1 } \
+        for (k in have) if (!(k in listed)) { \
+          printf "ERROR: account without a fixed ID, add to %s: %s\n", conf, line[k]; rc = 1 } \
+        exit rc \
+      }' /etc/group /etc/passwd /tmp/sysusers.conf
 
 # Generate the document server's font and theme data at build time; at
 # container start this takes minutes. The entrypoint still generates it when
