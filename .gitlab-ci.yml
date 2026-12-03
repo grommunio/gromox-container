@@ -1,9 +1,9 @@
 # Images and Helm chart for container.grommunio.com.
 #
-# Images are built and pushed on every release tag (the tag must equal the
-# chart's appVersion, e.g. 2026.11) for both channels:
+# Images are built and pushed on every git tag other than chart-<version>:
 #   container.grommunio.com/community/gromox-*   (public)
 #   container.grommunio.com/supported/gromox-*   (subscription repository)
+# Their tags follow the git tag, unlike the release tags of docs/REGISTRY.md.
 # The chart is linted on every change under charts/ and pushed as an OCI
 # artifact to container.grommunio.com/community/charts on tags chart-<version>.
 #
@@ -20,7 +20,7 @@
 #   COSIGN_KEY                         type "File": cosign private key (signs
 #                                      every pushed image and the chart)
 #   COSIGN_PASSWORD                    password of COSIGN_KEY
-# The runner needs docker (with buildx), helm and cosign.
+# The runner needs docker (with buildx 0.15 or newer), helm, cosign, curl, git.
 stages: [lint, build, publish]
 
 variables:
@@ -88,6 +88,8 @@ build-supported:
 publish-chart:
   extends: .publish-base
   stage: publish
+  # the chart is not published while an image of either edition is missing
+  variables: { IMAGE_EDITIONS: "community supported" }
   script:
     - export HELM_REGISTRY_CONFIG="$DOCKER_CONFIG/config.json"
     - tools/publish-chart.sh -r "$REGISTRY" -s staging -p community -v "${CI_COMMIT_TAG#chart-}"

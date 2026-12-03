@@ -68,6 +68,8 @@ RUN	--mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 # Install grommunio packages (retry up to 3 times for transient download errors)
 # No Keycloak server (grommunio-keycloak, grommunio-auth): ENABLE_KEYCLOAK
 # uses an external one (KEYCLOAK_URL).
+# The last command records the grommunio release for tools/publish-images.sh.
+# grommunio-release is the os-release of the appliance, so it is not installed.
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
     { [ ! -s /run/secrets/grommunio_repo ] || install -m 0600 /run/secrets/grommunio_repo /etc/zypp/credentials.d/grommunio; } && \
     zypper --non-interactive install -y vim mysql nginx \
@@ -83,7 +85,10 @@ RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
             zypper --non-interactive install -y vim mysql nginx \
               gromox grommunio-admin-api grommunio-admin-web grommunio-antispam \
               grommunio-common grommunio-web grommunio-index grommunio-sync grommunio-dav postfix postfix-mysql \
-              grommunio-chat cyrus-sasl-saslauthd cyrus-sasl-plain jq redis; }
+              grommunio-chat cyrus-sasl-saslauthd cyrus-sasl-plain jq redis; } \
+       && mkdir -p /usr/share/gromox-container \
+       && { LC_ALL=C zypper --non-interactive --no-refresh info -r grommunio grommunio-release 2>/dev/null \
+            | sed -n 's/^Version *: *\([0-9][0-9.]*\)-.*/\1/p' | head -n 1 > /usr/share/gromox-container/release; }
 
 # The admin API's JWT signing key must not be baked into the image (it would be
 # shared by every deployment using this image); configure.sh generates it on the

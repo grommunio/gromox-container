@@ -70,6 +70,8 @@ RUN	--mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 # util-linux-systemd provides /usr/bin/logger, used by the packaged indexer scripts.
 # The archive web UI needs more PHP extensions than the package pulls in
 # (iconv/ctype for MIME decoding, mbstring, zip, ldap, intl, ...).
+# The last command records the grommunio release for tools/publish-images.sh.
+# grommunio-release is the os-release of the appliance, so it is not installed.
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
     { [ ! -s /run/secrets/grommunio_repo ] || install -m 0600 /run/secrets/grommunio_repo /etc/zypp/credentials.d/grommunio; } && \
     zypper --non-interactive install -y vim mysql \
@@ -82,7 +84,10 @@ RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
        || { echo "Retry 2..."; zypper clean -a; sleep 10; \
             zypper --non-interactive install -y vim mysql \
               php8-mysql php8-cli php8-openssl php-fpm php-gd grommunio-archive sphinx nginx jq grommunio-common \
-              php8-iconv php8-ctype php8-mbstring php8-zip php8-zlib php8-curl php8-ldap php8-intl php8-bcmath php8-dom php8-posix php8-exif php8-fileinfo; }
+              php8-iconv php8-ctype php8-mbstring php8-zip php8-zlib php8-curl php8-ldap php8-intl php8-bcmath php8-dom php8-posix php8-exif php8-fileinfo; } \
+       && mkdir -p /usr/share/gromox-container \
+       && { LC_ALL=C zypper --non-interactive --no-refresh info -r grommunio grommunio-release 2>/dev/null \
+            | sed -n 's/^Version *: *\([0-9][0-9.]*\)-.*/\1/p' | head -n 1 > /usr/share/gromox-container/release; }
 
 # Install supervisord (Python 3.13 is the system default on openSUSE Leap 16)
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \

@@ -6,7 +6,7 @@
 # setpriv from util-linux; the entrypoint uses it only when started as root,
 # the Helm chart runs MariaDB as uid 999.
 #
-#   tools/publish-images.sh -t 11.8 mariadb
+#   tools/publish-images.sh mariadb
 ARG MARIADB_IMAGE=docker.io/library/mariadb:11.8
 FROM ${MARIADB_IMAGE}
 

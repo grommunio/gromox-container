@@ -68,6 +68,8 @@ RUN	--mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 # Install grommunio packages (retry up to 3 times for transient download errors)
 # php8-sodium: grommunio Files (end-to-end encryption, password hashing).
 # OPcache is part of PHP itself since 8.5 (Leap 16.1); see config/opcache.ini.
+# The last command records the grommunio release for tools/publish-images.sh.
+# grommunio-release is the os-release of the appliance, so it is not installed.
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
     { [ ! -s /run/secrets/grommunio_repo ] || install -m 0600 /run/secrets/grommunio_repo /etc/zypp/credentials.d/grommunio; } && \
     zypper --non-interactive install -y vim nginx \
@@ -77,7 +79,10 @@ RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
               mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium; } \
        || { echo "Retry 2..."; zypper clean -a; sleep 10; \
             zypper --non-interactive install -y vim nginx \
-              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium; }
+              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium; } \
+       && mkdir -p /usr/share/gromox-container \
+       && { LC_ALL=C zypper --non-interactive --no-refresh info -r grommunio grommunio-release 2>/dev/null \
+            | sed -n 's/^Version *: *\([0-9][0-9.]*\)-.*/\1/p' | head -n 1 > /usr/share/gromox-container/release; }
 
 # Install supervisord (Python 3.13 is the system default on openSUSE Leap 16)
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
