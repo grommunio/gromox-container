@@ -593,9 +593,11 @@ if [ "${ENABLE_KEYCLOAK}" = "true" ] ; then
   fi
 
   PUBKEY_CLEAN=$(echo "${BEARER_PUBKEY}" | grep -v '^-----' | tr -d '\n')
+  # grommunio-web appends "realms/<realm>" to auth-server-url as it is, so
+  # the URL has to end with a slash
   jq -n \
     --arg realm "${KEYCLOAK_REALM}" \
-    --arg url "${KEYCLOAK_URL}" \
+    --arg url "${KEYCLOAK_URL%/}/" \
     --arg client "${KEYCLOAK_CLIENT_ID}" \
     --arg secret "${KEYCLOAK_CLIENT_SECRET}" \
     --arg pubkey "${PUBKEY_CLEAN}" \

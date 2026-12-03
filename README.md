@@ -222,7 +222,7 @@ Document editing and file sync:
 |----------|-------------|
 | `ENABLE_KEYCLOAK` | `true` to enable the integration with a Keycloak server that you run (the images do not contain one) |
 | `KEYCLOAK_REALM` | Keycloak realm name |
-| `KEYCLOAK_URL` | Keycloak server URL |
+| `KEYCLOAK_URL` | URL of the Keycloak server, e.g. `https://sso.example.com/` |
 | `KEYCLOAK_CLIENT_ID` | OAuth client ID |
 | `KEYCLOAK_CLIENT_SECRET` | OAuth client secret |
 
