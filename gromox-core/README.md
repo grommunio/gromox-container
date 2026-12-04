@@ -49,7 +49,7 @@ docker-entrypoint.sh
   ├── wait for ${MYSQL_HOST}
   ├── scripts/db.sh          (once: create gromox database schema)
   ├── entrypoint.sh          (once: certificate, admin password, chat database + admin account)
-  ├── configure.sh           (every start: nginx, postfix, gromox *.cfg, admin-api, PHP, cron, keycloak)
+  ├── configure.sh           (every start: nginx, postfix, gromox *.cfg, admin-api, PHP, cron, keycloak, chat web client)
   │                          runs before entrypoint.sh and again after it on the first start
   └── exec supervisord       (PID 1)
 ```

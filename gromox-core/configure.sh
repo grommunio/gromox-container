@@ -562,6 +562,19 @@ if [ "${ENABLE_CHAT}" = "true" ] && [ -f "${CHAT_CONFIG}" ]; then
     log "WARNING: could not update ${CHAT_CONFIG}"
   fi
   rm -f "${CHAT_CONFIG}.tmp"
+  # The web client is package content on the chat data volume: an existing
+  # volume would serve a root.html whose scripts the image no longer has.
+  # Take it from the image on every start; client/plugins is runtime data.
+  CHAT_CLIENT_SEED="${SEED_DIR}/var/lib/grommunio-chat/client"
+  if [ -L /var/lib/grommunio-chat/client ]; then
+    # not through a link: its target would be emptied and given to grochat
+    log "WARNING: /var/lib/grommunio-chat/client is a symbolic link: the chat web client is not replaced by the one of the image"
+  elif [ -f "${CHAT_CLIENT_SEED}/root.html" ]; then
+    install -d -o grochat -g grochat -m 0700 /var/lib/grommunio-chat/client
+    find /var/lib/grommunio-chat/client -mindepth 1 -maxdepth 1 ! -name plugins -exec rm -rf {} +
+    cp -a "${CHAT_CLIENT_SEED}/." /var/lib/grommunio-chat/client/ \
+      || log "ERROR: could not copy the chat web client to /var/lib/grommunio-chat/client (volume full or read-only?); chat does not load in the browser until a start has copied it"
+  fi
   install -d -o grochat -g grochat /var/log/grommunio-chat
   touch /var/log/grommunio-chat/mattermost.log
   chown -R grochat:grochat /etc/grommunio-chat /var/lib/grommunio-chat /var/log/grommunio-chat 2>/dev/null || true

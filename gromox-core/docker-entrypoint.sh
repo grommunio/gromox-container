@@ -103,6 +103,10 @@ if [ "${FORCE_RECONFIG:-false}" = "true" ]; then
   echo "FORCE_RECONFIG=true: re-running one-time initialisation"
   rm -f "${MARKER_DIR}/entry_done"
 fi
+# older var.env files shipped CLEAR_DBS="true"
+if [ "${CLEAR_DBS}" = "true" ] && [ -f "${MARKER_DIR}/db_done" ]; then
+  echo "WARNING: CLEAR_DBS=true is set. It has no effect now, but would DROP the core database if /etc/gromox were ever started empty. Remove it (var.local.env, variables_data/var.env; Helm: maintenance.clearDbs)." >&2
+fi
 
 # ── Wait for database to be reachable ─────────────────────────────
 wait_for_db "${MYSQL_HOST}" "${MYSQL_USER}" "${MYSQL_PASS}" || exit 1

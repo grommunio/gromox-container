@@ -279,7 +279,7 @@ The archive container exposes ports **8443** (nginx) and **2693** (archive SMTP)
 | `grommunio_dav` | `/var/lib/grommunio-dav` | CalDAV/CardDAV sync state |
 | `grommunio_web` | `/var/lib/grommunio-web` | Webmail sessions and search indexes |
 | `grommunio_chat_config` | `/etc/grommunio-chat` | Chat configuration |
-| `grommunio_chat_data` | `/var/lib/grommunio-chat` | Chat uploads |
+| `grommunio_chat_data` | `/var/lib/grommunio-chat` | Chat uploads and plugins (the web client in `client/` is replaced by the one of the image on every start) |
 | `./gromox_letsencrypt` (bind) | `/etc/letsencrypt` | Let's Encrypt account, certificates and renewal state |
 | `files_data` | `/var/lib/grommunio-files` | Files configuration and user data |
 | `office_data` | `/var/lib/grommunio-office` | Office document cache and the Files/Office JWT secret |
@@ -425,6 +425,11 @@ tar czf backup/letsencrypt.tar.gz gromox_letsencrypt/
    git checkout -- var.env
    git pull
    ```
+   Then remove `CLEAR_DBS` from `var.local.env` and `variables_data/var.env`:
+   `var.env` of earlier versions shipped `CLEAR_DBS="true"`. On an initialised
+   deployment it does nothing (gromox-core warns about it on every start), but
+   it drops the core database as soon as gromox-core starts with an empty
+   `gromox_config` volume.
 2. **Data that was not on a volume.** Earlier versions kept the archive store
    and encryption key, the Files data and `config.php`, and the chat uploads in
    the container layer. If those containers were never recreated, copy the data
