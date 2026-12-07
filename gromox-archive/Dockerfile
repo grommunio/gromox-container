@@ -121,8 +121,8 @@ COPY common /home/common
 RUN /home/common/seed-build.sh /var/lib/grommunio-archive
 
 COPY gromox-archive/config /home/config
-COPY gromox-archive/entrypoint.sh gromox-archive/configure.sh gromox-archive/docker-entrypoint.sh /home/
-RUN chmod +x /home/entrypoint.sh /home/configure.sh /home/docker-entrypoint.sh && \
+COPY gromox-archive/entrypoint.sh gromox-archive/configure.sh gromox-archive/docker-entrypoint.sh gromox-archive/schema-upgrade.sh /home/
+RUN chmod +x /home/entrypoint.sh /home/configure.sh /home/docker-entrypoint.sh /home/schema-upgrade.sh && \
     ln -s /home/common/healthcheck.sh /home/healthcheck.sh
 
 COPY gromox-archive/supervisord.conf /etc/supervisord.conf

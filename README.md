@@ -14,7 +14,7 @@ Docker Compose deployment for [grommunio](https://grommunio.com/) groupware, bas
   80  ──► 8081  ──► │  │  gromox-core │   │gromox-archive│     │
   443 ──► 8443  ──► │  │              │   │  :8443 :2693 │     │
   465 ──► 2465  ──► │  │  supervisord │   │  supervisord │     │
-  587 ──► 2587  ──► │  │  18 services │   │  7 services  │     │
+  587 ──► 2587  ──► │  │  18 services │   │  8 services  │     │
   993 ──► 2993  ──► │  └──────┬───────┘   └──────┬───────┘     │
   143 ──► 2143  ──► │         │                  │             │
   110 ──► 2110  ──► │  ┌──────┴───────┐   ┌──────┴───────┐     │
@@ -121,6 +121,7 @@ Email archiving with full-text search:
 | grommunio-archive-smtp | `/usr/sbin/piler-smtp` | Archive SMTP receiver (port 2693) |
 | grommunio-archive-indexer-delta | loop | Delta indexing every `ARCHIVE_INDEXER_DELTA_INTERVAL` |
 | grommunio-archive-indexer-main | loop | Daily housekeeping (merge, purge, sign, statistics) |
+| grommunio-archive-schema-upgrade | script | Applies schema changes of a newer archive package to an existing database, once per start |
 | searchd | `searchd --nodetach` | Sphinx full-text search |
 | nginx | `nginx -g "daemon off;"` | Web interface |
 | php-fpm | `php-fpm -F` | PHP FastCGI |
