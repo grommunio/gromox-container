@@ -150,7 +150,7 @@ Document editing and file sync:
 |----------|-------------|---------|
 | `FQDN` | Server fully qualified domain name | `mail.example.com` |
 | `DOMAIN` | Mail domain | `example.com` |
-| `ADMIN_PASS` | Admin password for grommunio (admin UI, rspamd UI) | `SecurePassword123` |
+| `ADMIN_PASS` | Admin password for grommunio (admin UI, rspamd UI), at least 6 characters | `SecurePassword123` |
 | `MYSQL_HOST` | MySQL host for gromox core | `gromox-db` |
 | `MYSQL_USER` | MySQL user for gromox | `grommunio` |
 | `MYSQL_PASS` | MySQL password | `ChangeMe` |

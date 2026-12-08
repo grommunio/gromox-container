@@ -49,9 +49,10 @@ if [ "${ENABLE_CHAT}" = "true" ] && { [ -z "${CHAT_MYSQL_PASS:-}" ] || [ -z "${C
   exit 1
 fi
 # The shipped defaults are public knowledge: say so loudly on every start.
+# "admin" is the ADMIN_PASS default of older var.env files.
 for v in ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS MYSQL_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS; do
   case "${!v:-}" in
-    admin|grommunio|sfaedre3r32re23|Lu3s3WmFxXghtLwJnuqN)
+    'Grommunio123!'|admin|grommunio|sfaedre3r32re23|Lu3s3WmFxXghtLwJnuqN)
       echo "WARNING: ${v} still has the default value from var.env - change it in var.local.env before exposing this host" >&2 ;;
   esac
 done

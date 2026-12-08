@@ -8,7 +8,7 @@ Only run it against a test deployment: it sends mail and creates accounts.
 
 Environment (defaults in brackets):
   FQDN, DOMAIN            as in var.local.env            [mail.gxtest.local, gxtest.local]
-  ADMIN_PASS              grommunio admin password        [admin]
+  ADMIN_PASS              grommunio admin password        [Grommunio123!]
   E2E_HOST                address of the docker host      [127.0.0.1]
   E2E_SMTP_PORT           host port published for SMTP    [25]
   E2E_HTTP_PORT, E2E_HTTPS_PORT, E2E_ADMIN_PORT, E2E_IMAP_PORT, E2E_IMAPS_PORT,
@@ -32,7 +32,7 @@ from email.utils import make_msgid, formatdate
 
 FQDN = os.environ.get("FQDN", "mail.gxtest.local")
 DOMAIN = os.environ.get("DOMAIN", "gxtest.local")
-ADMIN_PASS = os.environ.get("ADMIN_PASS", "admin")
+ADMIN_PASS = os.environ.get("ADMIN_PASS", "Grommunio123!")
 HOST = os.environ.get("E2E_HOST", "127.0.0.1")
 USER = f"alice@{DOMAIN}"
 USER_PASS = os.environ.get("E2E_USER_PASS", "Al1cePass!")
