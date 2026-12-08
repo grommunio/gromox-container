@@ -41,7 +41,17 @@ if [ "${ENABLE_FILES}" = "true" ]; then
   INSTALLED=$( (cd /usr/share/grommunio-files && sudo -u grofiles ./occ -n status --output=json 2>/dev/null) | jq -r '.installed' 2>/dev/null)
   if [ "${INSTALLED}" = "true" ]; then
     # A package update may have bumped the schema; web upgrade is disabled.
-    occ upgrade
+    # Exit code 2: nothing to do but maintenance mode is on. Not through occ():
+    # its -q would also drop the reason of a failed upgrade.
+    UPGRADE_OUT=$( (cd /usr/share/grommunio-files && sudo -u grofiles ./occ -n upgrade) 2>&1 ); UPGRADE_RC=$?
+    printf '%s\n' "${UPGRADE_OUT}" >>"${LOGFILE}"
+    case "${UPGRADE_RC}" in
+      0|2) ;;
+      *)
+        log "ERROR: grommunio Files upgrade failed (occ upgrade: exit code ${UPGRADE_RC}): $(printf '%s\n' "${UPGRADE_OUT}" | grep -m1 -E 'Exception|Error|SQLSTATE|not supported' | cut -c1-400)"
+        log "ERROR: Files does not work until the upgrade succeeds. It is tried again on every start; the complete output is in ${LOGFILE}."
+        ;;
+    esac
     occ maintenance:mode --off
     occ config:system:set trusted_domains 1 --value="${FQDN}"
     occ config:system:set trusted_domains 2 --value="${DOMAIN}"
@@ -88,7 +98,7 @@ if [ "${ENABLE_FILES}" = "true" ]; then
       occ config:app:set onlyoffice sameTab --value=true
     fi
   else
-    log "WARNING: grommunio Files is not installed; skipping its configuration"
+    log "WARNING: grommunio Files is not installed or cannot start; skipping its configuration"
   fi
   echo "*/5 * * * * grofiles /usr/bin/php -f /usr/share/grommunio-files/cron.php" > /etc/cron.d/grommunio-files
 else

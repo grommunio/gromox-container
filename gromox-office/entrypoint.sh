@@ -16,9 +16,15 @@ if [ "${ENABLE_FILES}" = "true" ]; then
   echo "CREATE DATABASE IF NOT EXISTS \`${FILES_MYSQL_DB}\`;" \
     | MYSQL_PWD="${FILES_MYSQL_PASS}" mariadb -h"${FILES_MYSQL_HOST}" -u"${FILES_MYSQL_USER}" >>"${LOGFILE}" 2>&1 || true
 
-  INSTALLED=$(occ status --output=json 2>/dev/null | jq -r '.installed' 2>/dev/null)
+  FILES_STATUS=$(occ status --output=json 2>/dev/null); FILES_STATUS_RC=$?
+  INSTALLED=$(printf '%s' "${FILES_STATUS}" | jq -r '.installed' 2>/dev/null)
   if [ "${INSTALLED}" = "true" ]; then
     log "grommunio Files already installed"
+  elif [ "${FILES_STATUS_RC}" != "0" ] || [ "${INSTALLED}" != "false" ]; then
+    # occ failed or did not say whether Files is installed: that is not "not
+    # installed". Only "installed": false leads to an installation.
+    log "ERROR: grommunio Files cannot start (occ status: exit code ${FILES_STATUS_RC}): $(printf '%s\n' "${FILES_STATUS}" | { grep -m1 -E 'Exception|Error|SQLSTATE|not supported' || printf '%s\n' "${FILES_STATUS}" | grep -m1 .; } | cut -c1-400)"
+    log "ERROR: nothing was changed. After going back to an older image: use an image with the Files version of the data, or restore the Files database and data from the backup taken before the update. After a restore: /var/lib/grommunio-files/config/config.php must belong to grofiles."
   else
     HAS_TABLES=$(MYSQL_PWD="${FILES_MYSQL_PASS}" mariadb -h"${FILES_MYSQL_HOST}" -u"${FILES_MYSQL_USER}" -N -s -e \
       "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${FILES_MYSQL_DB}' AND table_name='oc_appconfig';" 2>>"${LOGFILE}")
