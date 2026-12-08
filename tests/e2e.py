@@ -497,6 +497,8 @@ try:
 except Exception:
     st = {}
 check("Files status.php installed", code == 200 and st.get("installed") is True, f"{code} {body[:120]!r}")
+check("Files needs no database upgrade and is not in maintenance mode",
+      st.get("needsDbUpgrade") is False and st.get("maintenance") is False, f"{body[:120]!r}")
 # > 1 MiB upload through the core proxy (issue 35)
 blob = b"x" * (3 * 1024 * 1024)
 code, hdr, body = http(f"https://{HOST}:{HTTPS_PORT}/files/remote.php/dav/files/" + urllib.parse.quote(USER) + "/e2e-3mb.bin", "PUT",
@@ -516,6 +518,26 @@ else:
 r = subprocess.run([*exec_target("archive-db"), "mariadb", "-u" + os.environ.get("ARCHIVE_MYSQL_USER", "groarchive"), "-p" + os.environ.get("ARCHIVE_MYSQL_PASS", "grommunio"), os.environ.get("ARCHIVE_MYSQL_DB", "groarchive"), "-N", "-s", "-e",
                     f"SELECT COUNT(*) FROM rcpt r JOIN metadata m ON m.id=r.id WHERE m.subject LIKE 'e2e %' AND r.`to` = '{USER2}'"], capture_output=True, text=True)
 check("archive copy keeps the Bcc recipient (X-Envelope-To)", (r.stdout.strip() or "0") != "0", f"bcc rcpt rows: {r.stdout.strip()}")
+# the upgrade program stays RUNNING whatever the result: read the setup log
+SCHEMA_UPGRADE = "archive schema upgrade of this start ended without error"
+for _ in range(12):
+    r = dexec("gromox-archive", "sh", "-c",
+              '[ -e /etc/supervisor.d/grommunio-archive-schema-upgrade.conf ] || exit 4; '
+              'f="${LOGFILE:-/var/log/grommunio-setup.log}"; [ -f "$f" ] || exit 3; grep "schema-upgrade: " "$f" | tail -n 2')
+    lines = r.stdout.splitlines()
+    last = lines[-1] if lines else ""
+    if r.returncode != 0 or any(x in last for x in ("is current", "upgraded in", "nothing to apply", "ERROR")):
+        break
+    time.sleep(5)  # the run has not started or is still at work
+if r.returncode == 3:
+    print(f"SKIP  {SCHEMA_UPGRADE}  the setup log of gromox-archive is not a file: the result is in the container log")
+elif r.returncode == 4:
+    check(SCHEMA_UPGRADE, False, xfail="gromox-archive in the tested image has no schema upgrade program")
+else:
+    # a failed run logs two ERROR lines, the first of them names the cause
+    cause = next((l for l in lines if "ERROR" in l), last or "no result line in the setup log")
+    check(SCHEMA_UPGRADE, r.returncode == 0 and "ERROR" not in last and any(x in last for x in ("is current", "upgraded in", "nothing to apply")),
+          cause[-200:])
 
 # ── 10. Office document server via proxy ──────────────────────────────
 code, hdr, body = http(f"https://{HOST}:{HTTPS_PORT}/office/web-apps/apps/api/documents/api.js")
@@ -528,6 +550,12 @@ check("document server JWT enabled", r.stdout.strip().endswith("true"), r.stdout
 # ── 11. Chat API via proxy ────────────────────────────────────────────
 code, hdr, body = http(f"https://{HOST}:{HTTPS_PORT}/chat/api/v4/system/ping")
 check("chat API ping through proxy", code == 200 and b"OK" in body, f"{code} {body[:80]!r}")
+# the page is kept on the chat volume, its scripts are part of the image
+code, hdr, body = http(f"https://{HOST}:{HTTPS_PORT}/chat/")
+scripts = sorted({s_.decode() for s_ in re.findall(rb'src="(/chat/static/[^"?]+\.js)["?]', body)})
+bad = [f"{s_} got {c}" for s_ in scripts for c in (http(f"https://{HOST}:{HTTPS_PORT}{s_}")[0],) if c != 200]
+check("chat web client: the scripts named by /chat/ are served", scripts and not bad,
+      ", ".join(bad)[:300] or (f"{len(scripts)} scripts" if scripts else "no script named"))
 
 # ── 12. gromox-index ran and created an index for the user ────────────
 r = dexec(CORE, "bash", "-c", "sudo -u groindex -g groweb /usr/bin/grommunio-index -Aq; ls /var/lib/grommunio-web/sqlite-index/ 2>/dev/null | head")

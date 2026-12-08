@@ -2,8 +2,10 @@
 
 `e2e.py` exercises a running deployment from the docker host: service status,
 redirects, admin API (login, domain and user creation, dashboard), IMAP and
-SMTP with authentication, inbound mail, delivery, archive copies, Files
-(external user backend, upload), Office, Chat and the search index.
+SMTP with authentication, inbound mail, delivery, archive copies and the
+result of the archive schema upgrade, Files (external user backend, upload, no
+pending database upgrade), Office, Chat (API and the scripts of the web
+client) and the search index.
 
 It creates the domain `DOMAIN` with the users `alice@` and `bob@` and sends
 test mails, so run it only against a test deployment:
