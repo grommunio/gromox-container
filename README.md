@@ -57,12 +57,64 @@ SSL_INSTALL_TYPE=2
 EOF
 ```
 
-Change the database passwords in `docker-compose.yml` (the five MariaDB
-services) and set the matching `*_MYSQL_PASS` values in `var.local.env`.
-Values are parsed by Docker Compose: write a literal `$` as `$$` (or put the
-value in single quotes) and avoid ` #` inside a value.
+`ADMIN_PASS` needs at least 6 characters. Values are parsed by Docker Compose:
+write a literal `$` as `$$` (or put the value in single quotes) and avoid ` #`
+inside a value.
+
+The database passwords are set on both sides: for the five MariaDB services
+in `docker-compose.yml` and as `MYSQL_PASS` and `*_MYSQL_PASS` for the
+applications. To change them, put the application side into `var.local.env`
+and the MariaDB side into `docker-compose.override.yml` (git-ignored, Docker
+Compose reads it in addition to `docker-compose.yml`). Do this before the
+first start: MariaDB applies the values only when it initialises an empty
+data volume.
+
+```yaml
+# docker-compose.override.yml
+services:
+  gromox-db:
+    environment:
+      MARIADB_ROOT_PASSWORD: ChangeMe
+      MARIADB_PASSWORD: ChangeMe        # MYSQL_PASS
+  chat-db:
+    environment:
+      MARIADB_ROOT_PASSWORD: ChangeMe
+      MARIADB_PASSWORD: ChangeMe        # CHAT_MYSQL_PASS
+  # files-db (FILES_MYSQL_PASS), office-db (OFFICE_MYSQL_PASS) and
+  # archive-db (ARCHIVE_MYSQL_PASS) in the same way
+```
+
+Keep your settings in these untracked files (`var.local.env`,
+`docker-compose.override.yml`, `.env`) and leave `docker-compose.yml` and
+`var.env` as they are: `git pull` aborts when a tracked file that it would
+update has local changes.
 
 ### 2. Start services
+
+Docker Compose builds the three images on the first start. To run the images
+published on container.grommunio.com instead, name
+`docker-compose.registry.yml` in `.env` (git-ignored) before the first start.
+Create `.env` with this line (add the line if the file exists):
+
+```
+COMPOSE_FILE=docker-compose.yml:docker-compose.registry.yml:docker-compose.override.yml
+```
+
+Create the override file if you have none:
+
+```bash
+[ -e docker-compose.override.yml ] || echo 'services: {}' > docker-compose.override.yml
+```
+
+Once `COMPOSE_FILE` is set, Docker Compose reads exactly the files named
+there: an override file that is not listed is ignored without a message, and
+a listed file that is missing is an error. Run every `docker compose` command
+in this directory and without `-f`: otherwise the `COMPOSE_FILE` line is not
+used and Compose builds the images locally. `docker compose config --images`
+shows the images that will be used. Tags, the supported edition and the other
+settings are described in [docs/REGISTRY.md](docs/REGISTRY.md).
+
+Start the services, with either kind of image:
 
 ```bash
 docker compose up -d
@@ -121,7 +173,7 @@ Email archiving with full-text search:
 | grommunio-archive-smtp | `/usr/sbin/piler-smtp` | Archive SMTP receiver (port 2693) |
 | grommunio-archive-indexer-delta | loop | Delta indexing every `ARCHIVE_INDEXER_DELTA_INTERVAL` |
 | grommunio-archive-indexer-main | loop | Daily housekeeping (merge, purge, sign, statistics) |
-| grommunio-archive-schema-upgrade | script | Applies schema changes of a newer archive package to an existing database, once per start |
+| grommunio-archive-schema-upgrade | script | Applies schema changes of a newer archive package to an existing database, once per start (see [Updating](#updating)) |
 | searchd | `searchd --nodetach` | Sphinx full-text search |
 | nginx | `nginx -g "daemon off;"` | Web interface |
 | php-fpm | `php-fpm -F` | PHP FastCGI |
@@ -277,7 +329,7 @@ The archive container exposes ports **8443** (nginx) and **2693** (archive SMTP)
 | `grommunio_admin_config` | `/etc/grommunio-admin-api` | Admin API configuration (LDAP settings) and JWT signing key |
 | `grommunio_admin_license` | `/etc/grommunio-admin-common/license` | Uploaded license |
 | `grommunio_antispam` | `/var/lib/grommunio-antispam` | Antispam data |
-| `grommunio_dav` | `/var/lib/grommunio-dav` | CalDAV/CardDAV sync state |
+| `grommunio_dav` | `/var/lib/grommunio-dav` | Cache database of the CalDAV/CardDAV address list (GAL), written only when that list is enabled; the sync state is kept in the mailboxes |
 | `grommunio_web` | `/var/lib/grommunio-web` | Webmail sessions and search indexes |
 | `grommunio_chat_config` | `/etc/grommunio-chat` | Chat configuration |
 | `grommunio_chat_data` | `/var/lib/grommunio-chat` | Chat uploads and plugins (the web client in `client/` is replaced by the one of the image on every start) |
@@ -343,23 +395,242 @@ docker compose up -d
 ```
 
 Configuration derived from the environment (hostnames, feature flags, nginx,
-postfix, gromox settings, Files settings) is re-applied on every start.
-Credentials of already created accounts are not changed by this; to reset the
+postfix, gromox settings, Files settings) is re-applied on every start, and
+with it the password of the rspamd UI (`ADMIN_PASS`) and the passwords of the
+built-in archive accounts (`ARCHIVE_ADMIN_PASS`, `ARCHIVE_AUDIT_PASS`).
+Credentials of other accounts that exist already are not changed; to reset the
 grommunio admin password to `ADMIN_PASS` (and re-run the other one-time steps:
 certificate check, chat admin creation) set `FORCE_RECONFIG=true` once, run
 `docker compose up -d`, then remove it again.
 
 ### Updating
 
-```bash
-git pull
-docker compose build --pull
-docker compose up -d
-```
+An update replaces the containers by new ones; the data is on volumes and is
+kept. The new containers write the configuration again and bring the
+databases up to date themselves (see the table below). Starting the previous
+images again does not undo that: the way back is the backup of step 1.
 
-Database schema upgrades are applied automatically (gromox by `gromox-istore`,
-or `gromox-http` with `ISTORE_STANDALONE=0`;
-Files by `occ upgrade`, MariaDB by `MARIADB_AUTO_UPGRADE`).
+Two changes to know about before an update from an earlier version:
+
+* The default of `ADMIN_PASS` in `var.env` has changed. On an installation
+  that never set its own value, the password of the rspamd UI and of the
+  built-in archive accounts `admin@local` and `auditor@local` (unless
+  `ARCHIVE_ADMIN_PASS` and `ARCHIVE_AUDIT_PASS` are set) follows the
+  environment on every start and therefore changes to the new default with
+  this update. The password of the admin UI is set only by the first
+  initialisation and stays as it is. Set your own `ADMIN_PASS` in
+  `var.local.env`.
+* The Keycloak server and grommunio-auth are no longer part of the
+  `gromox-core` image. The web server routes that came with them are gone as
+  well: `/auth/` and the routes of the gromox-http OIDC bridge (`/adfs/`,
+  `/oidc/`, `/common/v2.0/.well-known/openid-configuration`). The images never
+  configured that bridge; if you configured it yourself, mount a file with
+  these three locations into `/etc/grommunio-common/nginx/locations.d/`.
+  `ENABLE_KEYCLOAK` needs a Keycloak server that you run.
+
+Step 2 does not touch the running containers. To keep the downtime short, you
+can do it first and step 1 directly before step 3. In that case, run
+`git rev-parse --short HEAD`, the first command of the block in step 1, before
+`git pull`: after `git pull` it prints the new commit, not the one to return
+to. Use this order when you move edits out of the tracked files in step 2: the
+backup then contains `var.local.env` and `docker-compose.override.yml` as they
+are after the move.
+
+1. **Back up** as described under [Backup](#backup), with the application
+   containers stopped, and keep what you are running:
+
+   ```bash
+   git rev-parse --short HEAD     # the state of the compose files
+   for c in core archive office; do
+     ref=$(docker inspect --format '{{.Config.Image}}' gromox-$c) || continue
+     tag=before-update   # locally built images: they cannot be built again with the previous packages
+     case "$ref" in      # registry images: their build tag, the GROMMUNIO_TAG to return to
+       */*) tag=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' gromox-$c) ;;
+     esac
+     docker tag "$(docker inspect --format '{{.Image}}' gromox-$c)" "${ref%:*}:$tag" && echo "kept ${ref%:*}:$tag"
+   done
+   ```
+
+   The loop gives the images of the three containers a tag that the update
+   does not move, so that they stay available on this host. It reads the
+   running containers: run it before step 3 and not again after it. With
+   locally built images, a run after the new containers have started moves
+   the tag `before-update` to the new images, and the previous ones have no
+   name left. The registry removes old builds after a while: copy a build
+   that you may need for longer into your own registry or keep it with
+   `docker save`.
+
+2. **Get the new version.** `git pull` belongs to both ways: the compose
+   files and the images are maintained together. It aborts when a tracked
+   file that it would update has local changes; `git status --short` and
+   `git diff` show your edits. Save them and the configuration that Compose
+   uses before you move anything:
+
+   ```bash
+   git diff var.env docker-compose.yml > local-changes.diff
+   docker compose config > config-before.yml
+   ```
+
+   `config-before.yml` contains every password and the diff those that you
+   changed; both lie in this directory, where git lists them as untracked:
+   delete them when the update is checked. Move your values out, settings
+   from `var.env` into `var.local.env` and database passwords from
+   `docker-compose.yml` into `docker-compose.override.yml` (see
+   [Configure](#1-configure)). Move other changes of `docker-compose.yml`
+   (ports, volumes) into `docker-compose.override.yml` as well; a list such
+   as `ports` is added to, write `ports: !override [...]` to replace it
+   (Docker Compose 2.24.4 or newer). Check with
+   `git diff var.env docker-compose.yml` that every change is now in
+   `var.local.env` or `docker-compose.override.yml`, then undo the edits with
+   `git checkout -- var.env docker-compose.yml`. This command discards them
+   and cannot be undone.
+
+   Locally built images:
+
+   ```bash
+   git pull
+   docker compose build --pull --no-cache
+   docker compose pull                      # MariaDB
+   ```
+
+   `--no-cache` is needed. The packages are installed in the first layers of
+   the Dockerfiles; without it Docker reuses these layers, and with them the
+   packages of your previous build, as long as the base image is unchanged.
+
+   Images from the registry (`docker-compose.registry.yml`):
+
+   ```bash
+   git pull
+   docker compose pull
+   ```
+
+   This fetches the newest build of the tag in `GROMMUNIO_TAG` (default: the
+   release line `2026.06`) and of the MariaDB image, see
+   [docs/REGISTRY.md](docs/REGISTRY.md). Verify the signatures of the tags
+   that you pull, see [Signatures](docs/REGISTRY.md#signatures) there.
+
+3. **Recreate the containers** whose image or configuration changed. If you
+   moved changes in step 2, compare the configuration with the saved one
+   first:
+
+   ```bash
+   docker compose config | diff config-before.yml -
+   ```
+
+   The output shows the image names and what the new files changed, for
+   example a new default. A port, a volume, a password or a setting of yours
+   that appears there was not carried over. Then:
+
+   ```bash
+   docker compose up -d
+   ```
+
+4. **Check:**
+
+   ```bash
+   docker compose ps       # all "healthy" after a few minutes
+   docker compose logs gromox-core gromox-archive gromox-office | grep -E "ERROR|WARNING|schema-upgrade:"
+   ```
+
+   `healthy` means that every service process is running, not that the
+   applications work: open webmail, the admin UI and, where enabled, chat,
+   Files and the archive once. Send a message to a mailbox from outside and
+   from that mailbox to an external address, and check that the mail queue
+   empties: `docker exec gromox-core postqueue -p` prints
+   `Mail queue is empty` when no message waits.
+
+5. **Clean up** when you no longer need the way back: remove the images that
+   step 1 kept. Images from the registry, with the names that the loop
+   printed:
+
+   ```bash
+   docker image rm <image>:<build tag>
+   ```
+
+   Locally built images:
+
+   ```bash
+   for c in core archive office; do docker image rm grommunio-gromox-$c:before-update; done
+   ```
+
+What the new containers do with the existing data:
+
+| Data | On the start of the new container |
+|------|-----------------------------------|
+| Configuration (nginx, postfix, gromox, Files, archive) | written again from the environment, on every start |
+| gromox user database (`gromox-db`) | schema upgraded by `gromox-istore` (`gromox-http` with `ISTORE_STANDALONE=0`) |
+| Mailboxes (`gromox`) | each mailbox is upgraded when it is opened for the first time (the mailbox is not available meanwhile; its database file can temporarily grow to double its size, so keep free space on the volume) |
+| Files (`files-db`, `files_data`) | `occ upgrade` before the services start. A failure is logged as `ERROR: grommunio Files upgrade failed` with the cause and the container is healthy all the same; Files does not work until the upgrade succeeds, which is tried again on every start |
+| Chat (`chat-db`, `grommunio_chat_data`) | the chat server migrates its database; the web client on the volume is replaced by the one of the image, uploads and plugins are kept |
+| Archive (`archive-db`) | schema changes of the archive package are applied in the background after the services have started, the archive keeps working meanwhile (log lines with `schema-upgrade:`). A change that rebuilds tables can take minutes on a large archive; an interrupted run is repeated on the next start. A rebuild needs free space of about the size of the table on the volume of the archive database (`archive_mysql_data`); without it the upgrade fails with `The table ... is full`. The upgrade gives up after two minutes of waiting for a lock that another transaction holds on a table, and statements on that table wait as long; a schema change that another run of the upgrade still executes is waited for until it is done. A run that failed is repeated on the next start as well |
+| MariaDB (`*_mysql_data`) | system tables are upgraded when the MariaDB release series changed (`MARIADB_AUTO_UPGRADE`) |
+| Admin password, chat admin account | not touched (one-time steps, see `FORCE_RECONFIG`) |
+| Certificate | kept, and handled as on every start: an own certificate is copied again, certbot is tried again while there is no Let's Encrypt certificate, a certificate of the built-in CA that is about to expire is issued again |
+
+#### Going back
+
+Starting the previous images again works as long as you have them. If the
+update changed the compose files, `git checkout <commit>` with the commit
+printed in step 1 brings back the ones that belong to these images
+(`git checkout -` returns to the current ones). An installation that began to
+use `docker-compose.registry.yml` with this update stays on the current
+files: the earlier commit does not have that file, and Docker Compose stops
+with an error as long as `.env` names it. Before you start the previous
+images, read the list below about the data that the newer software leaves
+behind: one of its items names two commands that are needed directly after
+the start when the gromox-core build is older than `2026.11-202612172017` or
+when you built the image before the project had the `gromox-istore` service.
+Then:
+
+* Registry images: set `GROMMUNIO_TAG` in `.env` to the build kept in step 1,
+  then `docker compose up -d` (the image is on the host; `docker compose pull`
+  only works while the registry still has that build).
+* Locally built images: `docker tag grommunio-gromox-core:before-update grommunio-gromox-core`
+  (the same for `-archive` and `-office`), then `docker compose up -d`. If you
+  changed to the registry images with this update, remove the `COMPOSE_FILE`
+  line from `.env` first.
+
+The data stays as the newer software left it:
+
+* grommunio Files does not run on data of a newer Files version, not even of
+  a newer patch level. The older image changes nothing: gromox-office is
+  healthy, and `/files/` answers with HTTP 503. Its log then says
+  `ERROR: grommunio Files cannot start` with the reason. A build with a
+  `2026.11-` build tag logs
+  `WARNING: Files database grofiles is populated but config.php is missing: not re-installing to avoid data loss. Restore /var/lib/grommunio-files/config/config.php or drop the database.`
+  instead. The file is in place: do not drop the database. Use an image with
+  the Files version of the data, or restore the backup.
+* The upgraded schemas of the gromox, chat and archive databases and of the
+  mailboxes are kept; older software is not tested on them.
+* An image with a `2026.11-` build tag does not replace the web client of
+  grommunio Chat on the volume, so the volume keeps the client of the newer
+  image. If that client differs from the one in the older image, the page
+  `/chat/` names a script that the older image does not have, the request for
+  it is answered with HTTP 404, and the chat web interface does not load. The
+  chat server itself runs. Updating again or restoring the backup ends this.
+* A gromox-core build older than `2026.11-202612172017`, and an image that
+  you built before the project had this service, has no `gromox-istore`
+  service (`docker exec gromox-core ls /etc/supervisor.d/` then lists no
+  `gromox-istore.conf`), but finds the setting of the newer image in its
+  configuration and then serves no mailbox: the container is healthy, the
+  check of step 4 shows no error, a login works, and no mailbox can be
+  opened. Mail that arrives in this state is accepted and not delivered; it
+  stays in `/var/lib/gromox/queue/save`, also after the following commands.
+  Directly after starting such an image run
+  `docker exec gromox-core sed -i 's/^istore_standalone=.*/istore_standalone=0/' /etc/gromox/gromox.cfg`
+  and `docker compose restart gromox-core`.
+* A gromox-core build from `2026.11-202612172017` on that still carries a
+  `2026.11-` build tag has the numeric IDs of the accounts `grodav` and
+  `grosync` the other way round than all other builds, and cannot write the
+  files that those have left in `/var/lib/grommunio-dav`. After starting it
+  run `docker exec gromox-core chown -R grodav:grodav /var/lib/grommunio-dav`.
+
+To get back to the state before the update, first select the previous images
+as described above, without starting them, then restore the backup of step 1
+(see [Backup](#backup)); its last command starts the containers. Everything
+that happened after the backup (mail, also accepted mail that is still in
+the queue, changes in mailboxes, archived mail, uploaded files) is lost by
+that.
 
 ### Updating SSL certificates
 
@@ -384,7 +655,7 @@ docker compose restart gromox-core gromox-archive gromox-office
 services:
   gromox-core:
     volumes:
-      - ./certs:/etc/grommunio-common/ssl/own:ro
+      - ./certs:/etc/grommunio-common/ssl/own:ro,z
 ```
 ```
 SSL_INSTALL_TYPE=3
@@ -395,24 +666,103 @@ The files are copied into the shared certificate volume on every start of gromox
 
 ### Backup
 
-Key data to back up (on SELinux hosts add `:z` to the `-v $(pwd)/backup:/backup` mounts):
+Key data to back up. With the application containers stopped, the dumps and
+the volume archives fit together and are a state you can return to, for
+example before an update. The applications are down for the duration, and
+the archives need the space of all mailboxes again. A later run writes to
+the same files in `backup/`: rename the directory first to keep an earlier
+backup, for example the one taken before an update. Run the blocks in the
+directory of `docker-compose.yml` (the mounts of `backup` carry the `z` label
+for SELinux hosts, like the bind mount in `docker-compose.yml`):
 
 ```bash
 mkdir -p backup
+# the applications stop, the databases keep running for the dumps
+docker compose stop gromox-core gromox-archive gromox-office
 
-# Databases (consistent dumps)
+# Databases (consistent dumps). A dump replaces the previous one only when it is complete.
 for db in gromox-db chat-db files-db office-db archive-db; do
-  docker exec $db sh -c 'mariadb-dump --all-databases -uroot -p"$MARIADB_ROOT_PASSWORD"' > backup/$db.sql
+  docker exec $db sh -c 'mariadb-dump --all-databases --single-transaction -uroot -p"$MARIADB_ROOT_PASSWORD"' > backup/$db.sql.new \
+    && tail -n 1 backup/$db.sql.new | grep -q '^-- Dump completed' \
+    && mv backup/$db.sql.new backup/$db.sql || echo "DUMP OF $db FAILED: backup/$db.sql was not replaced"
 done
 
-# Mailboxes, configuration, certificates, Files data, archive store + key, chat uploads, rspamd data
-for v in gromox gromox_config cert_data grommunio_admin_config grommunio_admin_license files_data archive_data grommunio_chat_config grommunio_chat_data redis_data; do
-  docker run --rm -v grommunio_$v:/data -v $(pwd)/backup:/backup busybox tar czf /backup/$v.tar.gz /data
+# Mailboxes, configuration, certificates, mail queue, Files data, archive store + key, chat uploads, rspamd data
+for v in gromox gromox_config cert_data grommunio_admin_api grommunio_admin_config grommunio_admin_license \
+         grommunio_antispam grommunio_dav grommunio_web grommunio_chat_config grommunio_chat_data \
+         postfix_spool redis_data files_data office_data archive_data; do
+  docker run --rm -v grommunio_$v:/data:ro -v "$(pwd)/backup:/backup:z" busybox tar czf /backup/$v.tar.gz /data \
+    || echo "ARCHIVE OF $v FAILED"
 done
 
 # Let's Encrypt state
 tar czf backup/letsencrypt.tar.gz gromox_letsencrypt/
+
+# Your settings, where present
+cp -p var.local.env .env docker-compose.override.yml backup/ 2>/dev/null
+
+docker compose start gromox-core gromox-archive gromox-office   # unless an update follows
 ```
+
+A line with `FAILED` names a part that this run could not back up (a dump of
+an earlier run is left in place, and the incomplete one stays as
+`backup/<db>.sql.new`): repeat the backup then. The lines `socket ignored`
+that `tar` prints are harmless. To check a finished backup:
+
+```bash
+tail -qn 1 backup/*.sql
+gzip -t backup/*.tar.gz && echo "archives complete"
+```
+
+The first command prints one line `-- Dump completed on <date>` per dump, the
+second prints `archives complete` when every archive can be read. Leave out
+the last command of the backup block when an update follows directly: the
+update starts the containers. If you keep settings in
+`variables_data/var.env` or mount a certificate directory of your own, copy
+them as well.
+
+To restore, stop the application containers, load the dumps into the running
+database containers and unpack the archives into the volumes. Put
+`var.local.env` and `docker-compose.override.yml` of the backup back first if
+they are lost or have changed: the restored databases carry the passwords of
+that time (`.env` is in the backup as well, for a restore into a new
+directory). The block reads the directory `backup`. To restore a backup whose
+directory you renamed, rename the current `backup` directory, if there is
+one, and give the directory of that backup the name `backup` again.
+
+```bash
+# nothing is changed unless all five dumps are complete and every volume has a readable archive
+ok=1
+for db in gromox-db chat-db files-db office-db archive-db; do
+  tail -n 1 backup/$db.sql | grep -q '^-- Dump completed' || { echo "backup/$db.sql is missing or incomplete"; ok=0; }
+done
+for v in gromox gromox_config cert_data grommunio_admin_api grommunio_admin_config grommunio_admin_license \
+         grommunio_antispam grommunio_dav grommunio_web grommunio_chat_config grommunio_chat_data \
+         postfix_spool redis_data files_data office_data archive_data; do
+  [ -e backup/$v.tar.gz ] || { echo "backup/$v.tar.gz is missing"; ok=0; }
+done
+for f in backup/*.tar.gz; do gzip -t "$f" || { echo "$f is missing or damaged"; ok=0; }; done
+
+[ $ok = 1 ] && {
+  docker compose stop gromox-core gromox-archive gromox-office
+  for db in gromox-db chat-db files-db office-db archive-db; do
+    docker exec $db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS \`$MARIADB_DATABASE\`"'
+    docker exec -i $db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"' < backup/$db.sql
+  done
+  for f in backup/*.tar.gz; do
+    v=$(basename "$f" .tar.gz); [ "$v" = letsencrypt ] && continue
+    docker run --rm -v grommunio_$v:/data -v "$(pwd)/backup:/backup:z" busybox \
+      sh -c "find /data -mindepth 1 -delete && tar xzf /backup/$v.tar.gz -C /"
+  done
+  # Let's Encrypt state: tar xzf backup/letsencrypt.tar.gz
+  docker compose up -d
+}
+```
+
+The dumps contain the MariaDB system tables: load them into the MariaDB
+release series they were taken from. A backup that was made with an earlier
+version of this section has no archive of some volumes: take their names out
+of the list of the check, these volumes then keep their content.
 
 ### Upgrading from the previous container layout
 
@@ -420,9 +770,9 @@ tar czf backup/letsencrypt.tar.gz gromox_letsencrypt/
    and to copy it to `variables_data/var.env`. `variables_data/var.env` is
    still read (between `var.env` and `var.local.env`), so the effective values
    do not change. Before `git pull`, move local edits of the tracked file out
-   of the way, otherwise the pull is refused:
+   of the way, otherwise the pull aborts:
    ```bash
-   cp var.env var.local.env          # keep your values (or use variables_data/var.env)
+   [ -e var.local.env ] || cp var.env var.local.env   # keep your values (or use variables_data/var.env)
    git checkout -- var.env
    git pull
    ```
@@ -442,20 +792,34 @@ tar czf backup/letsencrypt.tar.gz gromox_letsencrypt/
    docker cp grommunio-gromox-office-1:/var/lib/grommunio-files/data ./files-data
    docker cp grommunio-gromox-core-1:/var/lib/grommunio-chat ./chat-data
    ```
-   After the upgrade copy them into the new containers: the key to
-   `gromox-archive:/var/lib/grommunio-archive/grommunio-archive.key`, the store
-   to `gromox-archive:/var/lib/grommunio-archive/store`, `config.php` to
-   `gromox-office:/var/lib/grommunio-files/config/`, the Files data to
-   `gromox-office:/var/lib/grommunio-files/data`, the chat uploads to
-   `gromox-core:/var/lib/grommunio-chat`, then
-   `docker compose restart gromox-core gromox-archive gromox-office`.
+   The old gromox-core container also held the LDAP settings of the admin API
+   (`/etc/grommunio-admin-api`), an uploaded license
+   (`/etc/grommunio-admin-common/license`), the chat configuration
+   (`/etc/grommunio-chat/config.json`) and the mail queue: copy the first
+   three as well if you use them (same paths in the new `gromox-core`), and
+   let the queue drain (`docker exec grommunio-gromox-core-1 mailq`) before
+   you remove the container.
+   After the upgrade copy them into the new containers (`/.` copies the
+   content of a directory into the existing one). `docker cp` creates the
+   files as root: give the Files data and the archive store back to their
+   accounts.
+   ```bash
+   docker cp ./archive.key gromox-archive:/var/lib/grommunio-archive/grommunio-archive.key
+   docker cp ./archive-store/. gromox-archive:/var/lib/grommunio-archive/store
+   docker cp ./files-config.php gromox-office:/var/lib/grommunio-files/config/config.php
+   docker cp ./files-data/. gromox-office:/var/lib/grommunio-files/data
+   docker cp ./chat-data/. gromox-core:/var/lib/grommunio-chat
+   docker exec gromox-office chown -R grofiles:grofiles /var/lib/grommunio-files/config/config.php /var/lib/grommunio-files/data
+   docker compose restart gromox-core gromox-archive gromox-office
+   docker exec gromox-archive chown -R groarchive:groarchive /var/lib/grommunio-archive/store
+   ```
    gromox-archive refuses to start with a new key while the archive database
    already references mails (set `ARCHIVE_NEW_KEY=true` to start a new store);
    gromox-office refuses to re-install Files over a populated database without
    its `config.php` and logs a warning. Mailboxes, databases, certificates and
    the Let's Encrypt state were already on volumes and are picked up unchanged.
 3. The built-in archive accounts `admin@local`/`auditor@local` get
-   `ARCHIVE_ADMIN_PASS`/`ARCHIVE_AUDIT_PASS` (default `ADMIN_PASS`) on the first
+   `ARCHIVE_ADMIN_PASS`/`ARCHIVE_AUDIT_PASS` (default `ADMIN_PASS`) on every
    start; webmail search indexes created by earlier versions are made readable
    for grommunio-web automatically.
 
@@ -516,40 +880,48 @@ Postfix trusts (`mynetworks`) only loopback and the compose network, excluding t
 ```
 .
 ├── docker-compose.yml              # Service orchestration
+├── docker-compose.registry.yml     # Published images instead of local builds
+├── docker-compose.override.yml     # Your compose changes (git-ignored)
+├── .env                            # Your compose settings (git-ignored)
 ├── var.env                         # Default environment (tracked)
 ├── var.local.env                   # Your overrides (git-ignored)
 ├── README.md                       # This file
+├── common/                         # Shared by the three images: helpers, SSL setup, health check, certificate watch
 ├── gromox-core/
 │   ├── Dockerfile                  # Core container image
+│   ├── README.md                   # Services, ports and startup of the core container
+│   ├── sysusers.conf               # Numeric IDs of the system accounts
 │   ├── docker-entrypoint.sh        # Startup: runtime dirs → DB wait → init → configure → supervisord
 │   ├── entrypoint.sh               # One-time initialisation (certificate, admin password, chat)
 │   ├── configure.sh                # Idempotent configuration applied on every start
-│   ├── healthcheck.sh              # Container health (all supervised programs running)
 │   ├── supervisord.conf            # Supervisord main config
 │   ├── supervisor.d/               # Per-service configs
 │   ├── scripts/db.sh               # Core database initialisation
-│   ├── common/                     # Shared helpers, SSL setup
 │   └── config/                     # Config templates
 ├── gromox-archive/
 │   ├── Dockerfile
+│   ├── sysusers.conf
 │   ├── docker-entrypoint.sh
 │   ├── configure.sh                # Every start: piler, sphinx, nginx configuration
 │   ├── entrypoint.sh               # Initialisation: schema, encryption key, initial index
-│   ├── healthcheck.sh
+│   ├── schema-upgrade.sh           # Schema changes of a newer archive package (see Updating)
 │   ├── supervisord.conf
 │   ├── supervisor.d/
-│   ├── common/
 │   └── config/
-└── gromox-office/
-    ├── Dockerfile
-    ├── docker-entrypoint.sh
-    ├── configure.sh                # Every start: Files settings (occ), Office default.json, nginx
-    ├── entrypoint.sh               # Initialisation: Files install, Office schema, fonts
-    ├── healthcheck.sh
-    ├── supervisord.conf
-    ├── supervisor.d/
-    ├── common/
-    └── config/
+├── gromox-office/
+│   ├── Dockerfile
+│   ├── sysusers.conf
+│   ├── docker-entrypoint.sh
+│   ├── configure.sh                # Every start: Files settings (occ), Office default.json, nginx
+│   ├── entrypoint.sh               # Initialisation: Files install, Office schema, fonts
+│   ├── supervisord.conf
+│   ├── supervisor.d/
+│   └── config/
+├── mariadb/                        # MariaDB image of the registry (Dockerfile)
+├── tools/                          # publish-images.sh, publish-chart.sh (see docs/REGISTRY.md)
+├── charts/grommunio/               # Helm chart (see its README.md)
+├── docs/                           # REGISTRY.md (registry, tags), kubernetes.md
+└── tests/                          # End-to-end test (e2e.py)
 ```
 
 ## Startup Sequence

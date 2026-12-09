@@ -6,7 +6,7 @@ grommunio publishes the images and the Helm chart on
 | Path | Access | Content |
 |---|---|---|
 | `community/gromox-{core,archive,office}` | public, no login | built from the grommunio community packages |
-| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates, reduced to what MariaDB needs at run time (`mariadb/Dockerfile`); used by the Helm chart |
+| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates, reduced to what MariaDB needs at run time (`mariadb/Dockerfile`); used by the Helm chart and by `docker-compose.registry.yml` |
 | `community/charts/grommunio` | public | Helm chart (OCI) |
 | `supported/gromox-{core,archive,office}` | grommunio subscription credentials | built from the grommunio supported packages |
 
@@ -115,12 +115,90 @@ docker pull container.grommunio.com/supported/gromox-core:2026.06.3
 
 In the Helm chart select the channel with `global.edition` and pass the
 credentials with `global.imageCredentials` or `global.imagePullSecrets`
-(see `charts/grommunio/README.md`). For docker-compose replace the image
-names in `docker-compose.yml`.
+(see `charts/grommunio/README.md`). For Docker Compose see the next section.
 
 For air-gapped environments copy the images into your own registry
 (`skopeo copy --all docker://container.grommunio.com/... docker://registry.example.com/...`)
-and set `global.imageRegistry`.
+and set `global.imageRegistry` (Docker Compose: `GROMMUNIO_REGISTRY`).
+
+## Docker Compose
+
+`docker-compose.yml` builds the three images locally.
+`docker-compose.registry.yml` replaces the builds by the published images and
+takes the five database services from `community/mariadb` instead of
+`mariadb:11` of Docker Hub. Name both files in `.env` (git-ignored) in the
+directory of `docker-compose.yml`, followed by `docker-compose.override.yml`:
+
+```
+COMPOSE_FILE=docker-compose.yml:docker-compose.registry.yml:docker-compose.override.yml
+```
+
+Once `COMPOSE_FILE` is set, Docker Compose reads exactly the files named
+there: an override file that is not listed is ignored without a message, and
+a listed file that is missing is an error. Create the override file if you
+have none:
+
+```bash
+[ -e docker-compose.override.yml ] || echo 'services: {}' > docker-compose.override.yml
+```
+
+Run every `docker compose` command in this directory and without `-f`:
+otherwise the `COMPOSE_FILE` line is not used and Compose builds the images
+locally. `docker compose config --images` shows the images that will be used.
+`docker-compose.registry.yml` uses `!reset` and needs Docker Compose v2.24 or
+newer, the same as `docker-compose.yml`.
+
+| Variable in `.env` | Default | Meaning |
+|---|---|---|
+| `GROMMUNIO_REGISTRY` | `container.grommunio.com` | registry to pull from, for example your own copy with the same paths (`<edition>/gromox-<component>`, `community/mariadb`) |
+| `GROMMUNIO_EDITION` | `community` | `supported` after `docker login container.grommunio.com` |
+| `GROMMUNIO_TAG` | `2026.06` | tag of `gromox-core`, `gromox-archive` and `gromox-office`, see [Tags](#tags) |
+| `GROMMUNIO_MARIADB_TAG` | `11.8` | tag of `community/mariadb`: `11.8` or `11.8-<build>` |
+
+Write `GROMMUNIO_TAG=2026.06` into `.env` to stay on this line when the
+default changes with a later version of the file.
+
+```bash
+docker compose pull     # the newest build of these tags
+docker compose up -d    # recreates the containers whose image changed
+```
+
+The backup that belongs to an update, and how to go back to an earlier build,
+are described under [Updating](../README.md#updating) in the README. To stay
+on one build, set `GROMMUNIO_TAG` to `<release>-<build>` and
+`GROMMUNIO_MARIADB_TAG` to `11.8-<build>`; the images of one build carry the
+same build id. Read the build id of the newest build from the image label
+`com.grommunio.build`, put it in place of `<build id>`, and check first that
+the tag exists for every image you use:
+
+```bash
+skopeo inspect --format '{{index .Labels "com.grommunio.build"}}' \
+  docker://container.grommunio.com/community/gromox-core:2026.06.3
+# prints the build id: 12 digits, the UTC time of the build
+
+build=<build id>
+for image in community/gromox-core:2026.06.3 community/gromox-archive:2026.06.3 \
+             community/gromox-office:2026.06.3 community/mariadb:11.8; do
+  skopeo inspect --format "{{.Digest}} $image-$build" docker://container.grommunio.com/$image-$build
+done
+```
+
+The loop prints one line per image, or an error for an image that the build
+does not have. A build can lack an image, for example the MariaDB image: use
+the previous build then. With the supported edition the three gromox images
+are under `supported/` instead of `community/`
+(`skopeo login container.grommunio.com` first).
+
+An existing installation keeps its data when it changes from local builds to
+the published images. A database that was last run by an older MariaDB
+release series than 11.8 is upgraded on the first start
+(`MARIADB_AUTO_UPGRADE`) and cannot be used by the older series afterwards.
+If you replaced the `build:` sections in `docker-compose.yml` by image names
+by hand, move your other edits (database passwords, ports) into
+`docker-compose.override.yml` first, see
+[Configure](../README.md#1-configure) in the README, then undo the edit
+(`git checkout -- docker-compose.yml`) and use the file above: `git pull`
+aborts when a tracked file that it would update has local changes.
 
 ## Building the images yourself
 

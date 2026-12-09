@@ -1,4 +1,4 @@
-# MariaDB for the grommunio Helm chart: the
+# MariaDB for grommunio (Helm chart and docker-compose.registry.yml): the
 # official MariaDB image with the current Ubuntu security updates, without apt
 # and packages the database never runs, rebuilt daily with the gromox images.
 #

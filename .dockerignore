@@ -4,5 +4,7 @@ gromox_letsencrypt
 variables_data
 backup
 var.local.env
+docker-compose.override.yml
+.env
 *.md
 charts/
