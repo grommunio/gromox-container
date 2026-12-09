@@ -100,6 +100,7 @@ The main container running all core groupware services:
 | gromox-delivery | `/usr/libexec/gromox/delivery` | Local mail delivery |
 | gromox-delivery-queue | `/usr/libexec/gromox/delivery-queue` | Delivery queue processor |
 | gromox-zcore | `/usr/libexec/gromox/zcore` | MAPI core |
+| gromox-istore | `/usr/libexec/gromox/istore` | Information store (exmdb, [::1]:5000) |
 | gromox-midb | `/usr/libexec/gromox/midb` | Message index DB |
 | gromox-event | `/usr/libexec/gromox/event` | Event notification |
 | gromox-timer | `/usr/libexec/gromox/timer` | Scheduled tasks |
