@@ -16,6 +16,10 @@ data:
   DOMAIN: {{ .Values.grommunio.domain | quote }}
   TIMEZONE: {{ .Values.grommunio.timezone | quote }}
   RELAYHOST: {{ .Values.grommunio.relayhost | quote }}
+  {{- /* null in the values removes the key: the image default applies, not 0 (unlimited) */}}
+  {{- if not (kindIs "invalid" .Values.grommunio.messageSizeLimit) }}
+  MESSAGE_SIZE_LIMIT: {{ int64 .Values.grommunio.messageSizeLimit | quote }}
+  {{- end }}
   INDEX_SCHEDULE: {{ .Values.grommunio.indexSchedule | quote }}
   {{- with .Values.grommunio.x500 }}
   X500: {{ . | quote }}

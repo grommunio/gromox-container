@@ -35,6 +35,25 @@ stringData:
   ARCHIVE_MYSQL_PASS: {{ $s.ARCHIVE_MYSQL_PASS | quote }}
 ---
 {{- end }}
+{{- with include "grommunio.hookRegistrySecretName" . }}
+# Hook-scoped copy of the registry Secret (global.imageCredentials): the hook
+# pod pulls its image before the regular Secret is created or updated.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ . }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "grommunio.componentLabels" (dict "root" $ "component" "db-sync") | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hooks }}
+    helm.sh/hook-weight: "-6"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: {{ include "grommunio.registryDockerConfig" $ }}
+---
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:

@@ -34,6 +34,14 @@ spec:
         {{- end }}
     spec:
       {{- include "grommunio.podCommon" (dict "root" . "component" "core") | nindent 6 }}
+      {{- if not (has "NET_BIND_SERVICE" .Values.podSecurity.capabilities.add) }}
+      # gromox-delivery-queue binds 127.0.0.1:24 without NET_BIND_SERVICE: with
+      # the kernel default (1024) the bind fails and the pod is not Ready
+      securityContext:
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      {{- end }}
       containers:
         - name: core
           image: {{ include "grommunio.image" (dict "root" . "component" "core") }}

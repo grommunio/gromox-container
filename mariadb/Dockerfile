@@ -7,6 +7,9 @@
 # the Helm chart runs MariaDB as uid 999.
 #
 #   tools/publish-images.sh mariadb
+
+# The image is published under the tag of this line (11.8). Keep in step:
+# docker-compose.registry.yml, charts/grommunio (Chart.yaml, _helpers.tpl).
 ARG MARIADB_IMAGE=docker.io/library/mariadb:11.8
 FROM ${MARIADB_IMAGE}
 

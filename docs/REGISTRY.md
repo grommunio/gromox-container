@@ -38,7 +38,9 @@ Which tag to use:
 * `<line>` to stay on a release line: the next pull brings its newest build.
 * `<release>` to stay on one release and still get its rebuilds. When the
   next grommunio release is published, the tag of the previous release gets
-  no more rebuilds and may be removed later.
+  no more rebuilds and may be removed later. The Helm chart uses this tag
+  (`appVersion`); a new chart version with the new `appVersion` follows a new
+  release.
 * `<release>-<build>`, or the digest, to pin one build, for example to test a
   build before it is rolled out. Copy a build that you need for longer into
   your own registry (see [Pulling](#pulling)).
@@ -49,7 +51,7 @@ Which tag to use:
 Helm chart 0.2.0. It did not name a grommunio release and is deprecated. It
 follows `2026.06` for existing installations and will stop moving with a
 later release; a tag that no longer moves may be removed later. Use `2026.06`
-or `2026.06.3` instead.
+or `2026.06.3` instead, in Kubernetes chart 0.3.0 or later.
 
 To see which build a moving tag points at, read the label
 `org.opencontainers.image.version` of the image:
@@ -92,12 +94,12 @@ Verify before use (cosign 2.x or 3.x):
 
 ```bash
 cosign verify --key cosign.pub container.grommunio.com/community/gromox-core:2026.06.3
-cosign verify --key cosign.pub container.grommunio.com/community/charts/grommunio:0.2.0
+cosign verify --key cosign.pub container.grommunio.com/community/charts/grommunio:0.3.0
 ```
 
 Signatures are also recorded in the public Sigstore transparency log
 (Rekor). In Kubernetes, admission controllers such as Kyverno
-(`verifyImages`) or the Sigstore policy-controller can enforce the
+(`ImageValidatingPolicy`) or the Sigstore policy-controller can enforce the
 signature with the same key.
 
 ## Pulling

@@ -23,6 +23,19 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   {{- with include "grommunio.imagePullSecrets" . }}{{ . | nindent 2 }}{{ end }}
+  # same node as the core pod: the IPv6 check below describes the network of
+  # the pod it runs in, and nodes can be configured differently
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              {{- include "grommunio.selectorLabels" (dict "root" . "component" "core") | nindent 14 }}
+          topologyKey: kubernetes.io/hostname
+  {{- with .Values.core.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   containers:
     - name: test
       # the core image has curl, openssl, python3 and the mariadb client
@@ -79,10 +92,27 @@ spec:
           if [ "${ENABLE_CHAT}" = "true" ]; then
             body=$($CURL "https://${FQDN}/chat/api/v4/system/ping")
             check "chat API ping through core nginx" "$(echo "$body" | grep -q OK; echo $?)" "${body:0:80}"
+            # the page is kept on the chat volume, the scripts it loads are part
+            # of the image: after an update it must not name a script that is gone
+            page=$($CURL -w '\n%{http_code}' "https://${FQDN}/chat/")
+            pagecode=${page##*$'\n'}; page=${page%$'\n'*}
+            n=0; bad=""
+            for js in $(echo "$page" | grep -oE 'src="/chat/static/[^"?]+\.js["?]' | cut -d'"' -f2 | cut -d'?' -f1); do
+              n=$((n + 1))
+              code=$($CURL -o /dev/null -w '%{http_code}' "https://${FQDN}${js}")
+              [ "$code" = 200 ] || bad="${bad:+$bad, }${js} got ${code}"
+            done
+            if [ "$n" -eq 0 ]; then
+              # nothing was requested, so no file is known to be missing
+              if [ "$pagecode" = 200 ]; then bad='found no script (src="/chat/static/....js") in /chat/: the page has a form this check does not know; no file is known to be missing'
+              else bad="/chat/ got ${pagecode}"; fi
+            fi
+            check "chat web client: the scripts named by /chat/ are served" "$([ -z "$bad" ]; echo $?)" "$bad"
           fi
           if [ "${ENABLE_FILES}" = "true" ]; then
             body=$($CURL "https://${FQDN}/files/status.php")
             check "Files status.php reports installed" "$(echo "$body" | grep -q '"installed":true'; echo $?)" "${body:0:80}"
+            check "Files needs no database upgrade and is not in maintenance mode" "$(echo "$body" | grep -q '"needsDbUpgrade":false' && echo "$body" | grep -q '"maintenance":false'; echo $?)" "${body:0:120}"
           fi
           if [ "${ENABLE_OFFICE}" = "true" ]; then
             body=$($CURL "https://${FQDN}/office/healthcheck")
@@ -98,8 +128,18 @@ spec:
           code=$(curl -s -m 30 -k -o /dev/null -w '%{http_code}' -X POST --data-urlencode "user=admin" --data-urlencode "pass=${ADMIN_PASS}" "https://${ADMIN}:8443/api/v1/login")
           check "admin API login with ADMIN_PASS" "$([ "$code" = 200 ]; echo $?)" "got $code"
 
-          banner=$(echo | timeout 20 openssl s_client -connect "${CORE_POD}:2993" 2>/dev/null | grep -m1 'OK')
+          # -quiet waits until the server closes the connection after LOGOUT: with
+          # TLS 1.3 the greeting arrives after the client has finished the handshake
+          banner=$(printf 'a LOGOUT\r\n' | timeout 20 openssl s_client -quiet -connect "${CORE_POD}:2993" 2>/dev/null | grep -m1 'OK')
           check "IMAPS banner on 2993" "$(echo "$banner" | grep -q 'IMAP4rev1\|OK'; echo $?)" "$banner"
+
+          # gromox processes reach each other on [::1] and look the address up
+          # with AI_ADDRCONFIG, which needs a non-loopback IPv6 address in the
+          # pod (a link-local one is enough). Without it the pods are Ready,
+          # but mailboxes cannot be opened and mail is not delivered. This pod
+          # runs on the node of the core pod and gets its network the same way.
+          v6=$(python3 -c 'import socket as s; s.getaddrinfo("::1", 5000, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_V4MAPPED | s.AI_ADDRCONFIG); print("ok")' 2>&1 | tail -n1)
+          check "pod network has IPv6 enabled (gromox services talk over [::1])" "$([ "$v6" = ok ]; echo $?)" "$v6 - the pods need IPv6 enabled on their network interface (chart README, Requirements)"
 
           # the internal listener must not relay to foreign recipients
           relay=$(python3 - <<'PY'

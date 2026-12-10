@@ -4,6 +4,8 @@ Docker Compose deployment for [grommunio](https://grommunio.com/) groupware, bas
 
 > **Warning**: This is complex software with sane defaults. For production use, change all default passwords and review the configuration carefully.
 
+For Kubernetes there is a Helm chart: see [charts/grommunio/README.md](charts/grommunio/README.md) and [docs/kubernetes.md](docs/kubernetes.md).
+
 ## Architecture
 
 ```
@@ -29,7 +31,7 @@ Docker Compose deployment for [grommunio](https://grommunio.com/) groupware, bas
                     └──────────────────────────────────────────┘
 ```
 
-All service containers run unprivileged - no `privileged: true`, `SYS_ADMIN`, or special runtimes required. Internal ports are remapped above 1024.
+All service containers run unprivileged - no `privileged: true`, `SYS_ADMIN`, or special runtimes required. The public listeners are remapped above 1024; the only listener below 1024 is the local delivery of gromox-core on `127.0.0.1:24`.
 
 ## Requirements
 
@@ -299,7 +301,11 @@ Document editing and file sync:
 
 ## Port Mapping
 
-All internal ports are above 1024 so containers run without privileges.
+The container ports in this table are above 1024. One listener inside
+gromox-core uses a lower port: gromox-delivery-queue on `127.0.0.1:24` (local
+delivery, not published). Docker allows that by default; see
+[docs/kubernetes.md](docs/kubernetes.md), "Capabilities", for what it needs
+when capabilities are dropped.
 
 | Host Port | Container Port | Protocol | Service |
 |-----------|---------------|----------|---------|
@@ -871,7 +877,7 @@ The admin UI offers fetchmail settings, but fetchmail is not installed in the co
 docker exec gromox-core ss -tlnp
 ```
 
-All ports should be above 1024. Expected nginx ports: 8081, 8443 (web), 8080 (admin HTTP, internal), 9443 (admin HTTPS).
+All ports should be above 1024, except `127.0.0.1:24` (gromox-delivery-queue, local delivery). Expected nginx ports: 8081, 8443 (web), 8080 (admin HTTP, internal), 9443 (admin HTTPS).
 
 Postfix trusts (`mynetworks`) only loopback and the compose network, excluding the network gateways through which Docker proxies connections from the host; everything else must authenticate to relay.
 

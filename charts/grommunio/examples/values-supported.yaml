@@ -1,10 +1,10 @@
 # Supported edition: images built from the grommunio subscription repository.
 # Pull with your grommunio subscription credentials (the same as for the
 # supported package repositories). Better than putting the password here:
-#   kubectl -n grommunio create secret docker-registry grommunio-registry \
+#   kubectl -n grommunio create secret docker-registry grommunio-pull \
 #     --docker-server=container.grommunio.com \
 #     --docker-username='<subscription user>' --docker-password='<secret>'
-# and global.imagePullSecrets: [grommunio-registry] instead of imageCredentials.
+# and global.imagePullSecrets: [grommunio-pull] instead of imageCredentials.
 grommunio:
   fqdn: mail.example.com
   domain: example.com
