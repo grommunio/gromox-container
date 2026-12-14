@@ -109,6 +109,14 @@ randpw(){
 
 # Container runtime helpers, shared by core, archive and office
 
+# Variables that hold a secret. The entrypoints of core, archive and office
+# unset them before they start supervisord: a supervised program would pass
+# them on to everything it starts, readable in /proc/<pid>/environ.
+SECRET_VARS="MYSQL_PASS MYSQL_ROOT_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS \
+ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS ARCHIVE_ADMIN_PASS ARCHIVE_AUDIT_PASS \
+KEYCLOAK_CLIENT_SECRET \
+SSL_PASS OFFICE_JWT_SECRET"
+
 # seed_volume PATH
 # Kubernetes persistent volumes (and bind mounts) start out empty, unlike
 # Docker named volumes, which are populated from the image on first use.
