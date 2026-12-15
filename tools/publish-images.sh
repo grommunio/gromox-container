@@ -13,8 +13,8 @@
 #                password=<subscription password>
 #              The file is passed as a BuildKit secret and never stored in an image.
 #
-# Components: core archive office (gromox-<c>/); mariadb (mariadb/) only when
-# named.
+# Components: core archive office (gromox-<c>/); mariadb (mariadb/) and
+# keycloak (gromox-keycloak/) only when named.
 # Tags (RELEASE, YYYY.MM.N, and SERIES are read from the built image):
 #   <RELEASE>-<BUILD_ID>  one build, never moves        2026.06.3-202612190110
 #   <RELEASE>, <LINE>     newest build of release, line 2026.06.3, 2026.06
@@ -262,6 +262,7 @@ DESCRIPTION=(
   [gromox-archive]="grommunio Archive"
   [gromox-office]="grommunio Files and grommunio Office"
   [mariadb]="MariaDB for grommunio: official image with current security updates, without its package manager"
+  [gromox-keycloak]="Keycloak with the grommunio user federation, for optional single sign-on"
 )
 GROMMUNIO_RELEASE=
 
@@ -273,7 +274,9 @@ for c in "${COMPONENTS[@]}"; do
   [ -z "$STAGING" ] || target="${REGISTRY}/${STAGING}/${CHANNEL}/${repo}"
   work="${target}:build-${BUILD}"
   echo ">>> building ${final} (${CHANNEL}, build ${BUILD})"
-  build=(--build-arg "GROMMUNIO_CHANNEL=${CHANNEL}" "${SECRET[@]}" -f "${repo}/Dockerfile")
+  # GROMMUNIO_BUILD is for a Dockerfile that records the build id in the
+  # image. Both builds get the same value: it cannot make their layers differ.
+  build=(--build-arg "GROMMUNIO_CHANNEL=${CHANNEL}" "${SECRET[@]}" --build-arg "GROMMUNIO_BUILD=${BUILD}" -f "${repo}/Dockerfile")
   WORK=$work
   limit "$BUILD_TIMEOUT" docker build --pull "${CACHE[@]}" "${build[@]}" -t "$work" .
 
