@@ -238,6 +238,7 @@ Document editing and file sync:
 | `ARCHIVE_NEW_KEY` | `true` to let gromox-archive create a new encryption key although the archive database already references mails (they become unreadable) | `false` |
 | `CORE_HOST` | Hostname of the core container as seen from archive/office (mail relay) | `gromox-core` |
 | `RELAYHOST` | SMTP relay host for outbound mail | (empty) |
+| `MESSAGE_SIZE_LIMIT` | Postfix `message_size_limit` in bytes (default `37748736` = 36 MiB) |
 | `TIMEZONE` | Timezone | `Europe/Vienna` |
 | `TRUSTED_PROXIES` | Networks grommunio Files trusts as reverse proxies | the compose network |
 | `LOGFILE` | Setup log file path | `/var/log/grommunio-setup.log` |

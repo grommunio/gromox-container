@@ -358,6 +358,7 @@ postconf -e \
   unverified_recipient_reject_code=550 \
   virtual_transport="smtp:[127.0.0.1]:24" \
   relayhost="${RELAYHOST:-}" \
+  message_size_limit="${MESSAGE_SIZE_LIMIT:-37748736}" \
   inet_interfaces=all \
   disable_vrfy_command=yes \
   smtpd_helo_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_invalid_hostname,reject_non_fqdn_hostname \
