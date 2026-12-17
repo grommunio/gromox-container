@@ -257,7 +257,9 @@ setconf "${CFG}" mysql_username "${MYSQL_USER}"
 setconf "${CFG}" mysql_password "${MYSQL_PASS}"
 setconf "${CFG}" mysql_dbname "${MYSQL_DB}"
 setconf "${CFG}" mysql_host "${MYSQL_HOST}"
-# gromox-http upgrades the DB schema itself when the installed package is newer
+# The Information Store director (gromox-istore, or gromox-http with
+# istore_standalone=0) upgrades the DB schema when the installed package is
+# newer; only the process whose host_id matches does it.
 setconf "${CFG}" schema_upgrade "host:${FQDN}"
 chmod 0640 "${CFG}"
 chgrp gromoxcf "${CFG}" 2>/dev/null || true
@@ -271,6 +273,33 @@ setconf /etc/gromox/gromox.cfg lda_listen 127.0.0.1:24
 # (milter, archive envelope) instead of the sendmail maildrop
 setconf /etc/gromox/gromox.cfg outgoing_smtp_url smtp://127.0.0.1:2525
 sed -i '/^listen_port[[:space:]]*=/d; /^listen_addr[[:space:]]*=/d' /etc/gromox/smtp.cfg 2>/dev/null
+
+# ── Information Store ─────────────────────────────────────────────
+# exmdb ([::1]:5000) runs inside gromox-http or as gromox-istore, depending on
+# gromox.cfg:istore_standalone (flag 0x1: own process, 0x2: one worker process
+# per store). The compiled-in default differs between gromox versions (0
+# before 3.14.220, 3 since), so the value is always written: gromox-http and
+# supervisord then agree on who serves the store.
+# gromox-istore reads host_id from gromox.cfg (gromox-http from http.cfg). It
+# must be the FQDN like there: schema_upgrade=host:FQDN and the mailbox
+# homeserver check compare against it, and it names the host in DSNs.
+setconf /etc/gromox/gromox.cfg host_id "${FQDN}"
+if [ -x /usr/libexec/gromox/istore ]; then
+  ISTORE_MODE="${ISTORE_STANDALONE//[[:space:]]/}"
+  if [[ "${ISTORE_MODE}" =~ ^[0-9]{1,9}$ ]]; then
+    ISTORE_MODE=$((10#${ISTORE_MODE}))
+  elif [[ "${ISTORE_MODE}" =~ ^0[xX][0-9a-fA-F]{1,7}$ ]]; then
+    ISTORE_MODE=$((ISTORE_MODE))
+  else
+    log "WARNING: ISTORE_STANDALONE=${ISTORE_STANDALONE} is not a number, using 3"
+    ISTORE_MODE=3
+  fi
+  setconf /etc/gromox/gromox.cfg istore_standalone "${ISTORE_MODE}"
+  if (( ISTORE_MODE & 1 )); then enable_program gromox-istore true; else enable_program gromox-istore false; fi
+else
+  # gromox without the standalone launcher: the store always runs in gromox-http
+  enable_program gromox-istore false
+fi
 
 setconf /etc/gromox/http.cfg listen_port 10080
 setconf /etc/gromox/http.cfg http_support_ssl true
@@ -343,6 +372,21 @@ CORE_RCPT_RESTRICTIONS="permit_sasl_authenticated,permit_mynetworks,${CORE_UNAUT
 TLS_PROTOCOLS='!SSLv2,!SSLv3,!TLSv1,!TLSv1.1'
 TLS_EXCLUDE_CIPHERS="aNULL,eNULL,EXP,MD5,RC4,DES,3DES,DHE,EDH,kDHE,kEDH,ADH"
 
+# MESSAGE_SIZE_LIMIT in bytes, 0 = unlimited. postfix refuses to start with a
+# value that is not a number, and local(8) (mail to root) with a
+# mailbox_size_limit below it, so that limit follows when necessary.
+MSG_SIZE_LIMIT="${MESSAGE_SIZE_LIMIT:-37748736}"
+if [[ "${MSG_SIZE_LIMIT}" =~ ^[0-9]{1,15}$ ]]; then
+  MSG_SIZE_LIMIT=$((10#${MSG_SIZE_LIMIT}))
+else
+  log "WARNING: MESSAGE_SIZE_LIMIT=${MESSAGE_SIZE_LIMIT} is not a number of bytes, using 37748736"
+  MSG_SIZE_LIMIT=37748736
+fi
+MBOX_SIZE_LIMIT=51200000
+if [ "${MSG_SIZE_LIMIT}" -eq 0 ] || [ "${MSG_SIZE_LIMIT}" -gt "${MBOX_SIZE_LIMIT}" ]; then
+  MBOX_SIZE_LIMIT="${MSG_SIZE_LIMIT}"
+fi
+
 postconf -e \
   myhostname="${FQDN}" \
   maillog_file=/dev/stdout \
@@ -358,7 +402,8 @@ postconf -e \
   unverified_recipient_reject_code=550 \
   virtual_transport="smtp:[127.0.0.1]:24" \
   relayhost="${RELAYHOST:-}" \
-  message_size_limit="${MESSAGE_SIZE_LIMIT:-37748736}" \
+  message_size_limit="${MSG_SIZE_LIMIT}" \
+  mailbox_size_limit="${MBOX_SIZE_LIMIT}" \
   inet_interfaces=all \
   disable_vrfy_command=yes \
   smtpd_helo_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_invalid_hostname,reject_non_fqdn_hostname \

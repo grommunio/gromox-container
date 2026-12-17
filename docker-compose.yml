@@ -68,6 +68,10 @@ services:
   gromox-db:
     <<: *mariadb
     container_name: gromox-db
+    # gromox-istore runs one worker process per active mailbox, each with its
+    # own small connection pool; the MariaDB default of 151 is too tight
+    # (the Helm chart uses the same value)
+    command: ["--max-connections=500"]
     environment:
       MARIADB_ROOT_PASSWORD: Lu3s3WmFxXghtLwJnuqN
       MARIADB_DATABASE: grommunio
