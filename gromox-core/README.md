@@ -14,6 +14,7 @@ Docker image for the core [grommunio](https://grommunio.com/) groupware services
 | gromox-delivery | `/usr/libexec/gromox/delivery` | | Local mail delivery |
 | gromox-delivery-queue | `/usr/libexec/gromox/delivery-queue` | 24 | Delivery queue (internal) |
 | gromox-zcore | `/usr/libexec/gromox/zcore` | | MAPI core services |
+| gromox-istore | `/usr/libexec/gromox/istore` | 5000 | Information store (exmdb, internal) |
 | gromox-midb | `/usr/libexec/gromox/midb` | | Message index database |
 | gromox-event | `/usr/libexec/gromox/event` | | Event notifications |
 | gromox-timer | `/usr/libexec/gromox/timer` | | Scheduled maintenance |
