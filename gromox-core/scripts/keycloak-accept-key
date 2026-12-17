@@ -1,0 +1,59 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+#   keycloak-accept-key FINGERPRINT
+#
+# Bundled Keycloak: keycloak-watch does not take over a new signing key when
+# the realm no longer lists the stored one. This command leaves the new key's
+# fingerprint in /etc/gromox/keycloak.accept-key; keycloak-watch takes that key.
+
+ACCEPT=/etc/gromox/keycloak.accept-key
+KEYFILE=/etc/gromox/bearer_pubkey
+MARKER=/etc/gromox/keycloak.active
+
+fp="${1:-}"
+if [ $# -ne 1 ] || [[ ! "${fp}" =~ ^[0-9a-f]{16}$ ]]; then
+  echo "usage: keycloak-accept-key FINGERPRINT   (the 16 hexadecimal digits that the log of keycloak-watch names)" >&2
+  exit 2
+fi
+if [ ! -e "${MARKER}" ]; then
+  echo "The sign-in through Keycloak is not activated: there is no stored key to replace." >&2
+  exit 1
+fi
+
+# fingerprint of the stored key, as keycloak-watch computes it
+stored() { [ -s "${KEYFILE}" ] && grep -v '^-----' "${KEYFILE}" 2>/dev/null | tr -d ' \t\r\n' | sha256sum | cut -c1-16; }
+
+if [ "$(stored)" = "${fp}" ]; then
+  echo "Key ${fp} is the stored key already."
+  exit 0
+fi
+
+# a directory in the place of the file stays as it is: mv -T never moves into it
+if [ -d "${ACCEPT}" ] && [ ! -L "${ACCEPT}" ]; then
+  echo "Cannot write ${ACCEPT}: it is a directory." >&2
+  exit 1
+fi
+tmp=$(mktemp "${ACCEPT}.tmp.XXXXXX" 2>/dev/null) || { echo "Cannot write ${ACCEPT}." >&2; exit 1; }
+if ! { printf '%s\n' "${fp}" > "${tmp}" && chmod 0600 "${tmp}" && mv -fT "${tmp}" "${ACCEPT}" 2>/dev/null; }; then
+  rm -f "${tmp}"
+  echo "Cannot write ${ACCEPT}." >&2
+  exit 1
+fi
+echo "Key ${fp} noted. keycloak-watch takes it over with its next look at Keycloak (within 15 seconds) ..."
+
+# keycloak-watch removes the file when it has dealt with it
+for _ in $(seq 1 40); do
+  sleep 1
+  if [ "$(stored)" = "${fp}" ]; then
+    echo "Key ${fp} is in use: grommunio Web signs in through Keycloak again."
+    exit 0
+  fi
+  [ -e "${ACCEPT}" ] || break
+done
+if [ -e "${ACCEPT}" ]; then
+  echo "Not taken over yet: Keycloak does not answer, or keycloak-watch is not running. The key is taken over once Keycloak presents it (docker logs gromox-core)." >&2
+else
+  echo "Not taken over: the realm presents another key than ${fp} (docker logs gromox-core names it)." >&2
+fi
+exit 1

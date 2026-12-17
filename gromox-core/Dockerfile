@@ -66,8 +66,7 @@ RUN	--mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 	  zypper -n refresh grommunio
 
 # Install grommunio packages (retry up to 3 times for transient download errors)
-# No Keycloak server (grommunio-keycloak, grommunio-auth): ENABLE_KEYCLOAK
-# uses an external one (KEYCLOAK_URL).
+# No Keycloak server (grommunio-keycloak, grommunio-auth): see gromox-keycloak
 # The last command records the grommunio release for tools/publish-images.sh.
 # grommunio-release is the os-release of the appliance, so it is not installed.
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
@@ -140,7 +139,8 @@ RUN /home/common/seed-build.sh \
 COPY gromox-core/scripts /home/scripts
 COPY gromox-core/config /home/config
 COPY gromox-core/entrypoint.sh gromox-core/configure.sh gromox-core/docker-entrypoint.sh /home/
-RUN chmod +x /home/scripts/db.sh /home/entrypoint.sh /home/configure.sh /home/docker-entrypoint.sh && \
+RUN chmod +x /home/scripts/db.sh /home/scripts/keycloak-watch.sh /home/scripts/keycloak-accept-key \
+             /home/entrypoint.sh /home/configure.sh /home/docker-entrypoint.sh && \
     ln -s /home/common/healthcheck.sh /home/healthcheck.sh
 
 COPY gromox-core/supervisord.conf /etc/supervisord.conf
@@ -149,5 +149,7 @@ COPY common/supervisor-cert-watch.conf /etc/supervisor.d/cert-watch.conf
 
 # Programs checked by "healthcheck.sh --essential" (Kubernetes probes)
 ENV HEALTHCHECK_ESSENTIAL="nginx postfix gromox-http gromox-istore gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue gromox-imap gromox-pop3 php-fpm grommunio-admin-api grommunio-antispam redis saslauthd"
+# Programs not counted by plain "healthcheck.sh" (Compose health check)
+ENV HEALTHCHECK_OPTIONAL="keycloak-watch"
 
 ENTRYPOINT ["/home/docker-entrypoint.sh"]

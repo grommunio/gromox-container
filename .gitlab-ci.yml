@@ -36,7 +36,7 @@ lint-shell:
   stage: lint
   image: koalaman/shellcheck-alpine:stable
   script:
-    - shellcheck -S error common/helpers common/ssl_setup common/*.sh gromox-*/*.sh gromox-core/scripts/*.sh tools/*.sh
+    - shellcheck -S error common/helpers common/ssl_setup common/*.sh gromox-*/*.sh gromox-core/scripts/*.sh gromox-core/scripts/keycloak-accept-key tools/*.sh
   rules:
     - changes: [common/**, gromox-*/**, tools/**]
 

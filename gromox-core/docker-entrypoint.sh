@@ -19,6 +19,9 @@ export ENABLE_FILES="${ENABLE_FILES:-false}"
 export ENABLE_OFFICE="${ENABLE_OFFICE:-false}"
 export ENABLE_ARCHIVE="${ENABLE_ARCHIVE:-false}"
 export ENABLE_KEYCLOAK="${ENABLE_KEYCLOAK:-false}"
+# Other KEYCLOAK_* defaults: common/keycloak-settings.sh. No value of these
+# variables stops the start: mail does not depend on the sign-in.
+export KEYCLOAK_GROMOX_MYSQL_USER="${KEYCLOAK_GROMOX_MYSQL_USER:-grokeycloak_ro}"
 export OFFICE_HOST="${OFFICE_HOST:-gromox-office}"
 export ARCHIVE_HOST="${ARCHIVE_HOST:-gromox-archive}"
 export SSL_INSTALL_TYPE="${SSL_INSTALL_TYPE:-0}"
@@ -49,8 +52,13 @@ if [ "${ENABLE_CHAT}" = "true" ] && { [ -z "${CHAT_MYSQL_PASS:-}" ] || [ -z "${C
   exit 1
 fi
 # The shipped defaults are public knowledge: say so loudly on every start.
-# "admin" is the ADMIN_PASS default of older var.env files.
-for v in ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS MYSQL_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS; do
+# "admin" is the ADMIN_PASS default of older var.env files. Without the
+# bundled Keycloak neither its database nor its account exists.
+KEYCLOAK_PASS_VARS=""
+if [ "${ENABLE_KEYCLOAK}" = "bundled" ]; then
+  KEYCLOAK_PASS_VARS="KEYCLOAK_MYSQL_PASS KEYCLOAK_GROMOX_MYSQL_PASS"
+fi
+for v in ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS MYSQL_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS ${KEYCLOAK_PASS_VARS}; do
   case "${!v:-}" in
     'Grommunio123!'|admin|grommunio|sfaedre3r32re23|Lu3s3WmFxXghtLwJnuqN)
       echo "WARNING: ${v} still has the default value from var.env - change it in var.local.env before exposing this host" >&2 ;;
