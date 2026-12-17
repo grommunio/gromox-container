@@ -27,6 +27,8 @@ export MYSQL_HOST="${MYSQL_HOST:-gromox-db}"
 export MYSQL_USER="${MYSQL_USER:-grommunio}"
 export MYSQL_DB="${MYSQL_DB:-grommunio}"
 export INDEX_SCHEDULE="${INDEX_SCHEDULE-*/15 * * * *}"
+# gromox.cfg:istore_standalone (see configure.sh); 3 = the gromox default since 3.14.220
+export ISTORE_STANDALONE="${ISTORE_STANDALONE:-3}"
 # Kubernetes settings (see docs/kubernetes.md); the defaults keep the docker-compose behaviour
 export LOG_TO_STDOUT="${LOG_TO_STDOUT:-false}"
 export CERT_WATCH="${CERT_WATCH:-false}"
@@ -82,8 +84,8 @@ fi
 # ── Runtime directories ───────────────────────────────────────────
 # /run is empty on every container start and there is no systemd to apply the
 # packages' tmpfiles.d entries (/run/gromox, /run/grommunio, /run/php-fpm,
-# /run/redis, ...). Without them admin-api, php-fpm, zcore, delivery, event
-# and timer cannot bind their sockets.
+# /run/redis, ...). Without them admin-api, php-fpm, zcore, delivery and
+# event cannot bind their sockets.
 systemd-tmpfiles --create >/dev/null 2>&1 || true
 install -d -m 0775 -o gromox -g gromox /run/gromox
 install -d -m 0775 -o grommunio -g nginx /run/grommunio

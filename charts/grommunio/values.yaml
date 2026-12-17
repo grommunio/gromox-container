@@ -137,6 +137,8 @@ mariadb:
   existingRootSecret: ""
   config:
     innodbBufferPoolSize: 512M
+    # gromox-istore runs one worker process per active mailbox, each with up
+    # to 2 connections; size an external server likewise.
     maxConnections: 500
     # Extra lines appended to the server configuration
     extra: ""

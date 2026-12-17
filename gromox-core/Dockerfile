@@ -5,9 +5,9 @@
 # This image runs grommunio-core services using supervisord as PID 1,
 # eliminating the need for systemd, privileged mode, and sysbox runtime.
 
-FROM opensuse/leap:16.0
+FROM opensuse/leap:16.1
 
-ARG GROMMUNIO_REPO=openSUSE_Leap_16.0
+ARG GROMMUNIO_REPO=openSUSE_Leap_16.1
 
 RUN zypper -n install -y \
         iproute2    \
@@ -107,6 +107,6 @@ COPY gromox-core/supervisor.d /etc/supervisor.d
 COPY common/supervisor-cert-watch.conf /etc/supervisor.d/cert-watch.conf
 
 # Programs checked by "healthcheck.sh --essential" (Kubernetes probes)
-ENV HEALTHCHECK_ESSENTIAL="nginx postfix gromox-http gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue gromox-imap gromox-pop3 php-fpm grommunio-admin-api grommunio-antispam redis saslauthd"
+ENV HEALTHCHECK_ESSENTIAL="nginx postfix gromox-http gromox-istore gromox-midb gromox-zcore gromox-delivery gromox-delivery-queue gromox-imap gromox-pop3 php-fpm grommunio-admin-api grommunio-antispam redis saslauthd"
 
 ENTRYPOINT ["/home/docker-entrypoint.sh"]

@@ -1,6 +1,6 @@
 # Grommunio Containers
 
-Docker Compose deployment for [grommunio](https://grommunio.com/) groupware, based on openSUSE Leap 16.0 with supervisord as process manager.
+Docker Compose deployment for [grommunio](https://grommunio.com/) groupware, based on openSUSE Leap 16.1 with supervisord as process manager.
 
 > **Warning**: This is complex software with sane defaults. For production use, change all default passwords and review the configuration carefully.
 
@@ -100,9 +100,9 @@ The main container running all core groupware services:
 | gromox-delivery | `/usr/libexec/gromox/delivery` | Local mail delivery |
 | gromox-delivery-queue | `/usr/libexec/gromox/delivery-queue` | Delivery queue processor |
 | gromox-zcore | `/usr/libexec/gromox/zcore` | MAPI core |
+| gromox-istore | `/usr/libexec/gromox/istore` | Information store (exmdb, [::1]:5000; see `ISTORE_STANDALONE`) |
 | gromox-midb | `/usr/libexec/gromox/midb` | Message index DB |
 | gromox-event | `/usr/libexec/gromox/event` | Event notification |
-| gromox-timer | `/usr/libexec/gromox/timer` | Scheduled tasks |
 | grommunio-admin-api | `uwsgi` | Admin REST API |
 | grommunio-antispam | `rspamd` | Spam filtering |
 | grommunio-chat | `grommunio-chat` | Messaging (optional) |
@@ -237,6 +237,8 @@ Document editing and file sync:
 | `ARCHIVE_NEW_KEY` | `true` to let gromox-archive create a new encryption key although the archive database already references mails (they become unreadable) | `false` |
 | `CORE_HOST` | Hostname of the core container as seen from archive/office (mail relay) | `gromox-core` |
 | `RELAYHOST` | SMTP relay host for outbound mail | (empty) |
+| `MESSAGE_SIZE_LIMIT` | Largest message postfix accepts, in bytes (`message_size_limit`, 0 = unlimited). gromox itself accepts up to 64 MiB | `37748736` (36 MiB) |
+| `ISTORE_STANDALONE` | `gromox.cfg:istore_standalone`: `3` runs the Information Store as `gromox-istore` with one worker process per mailbox, `1` as one `gromox-istore` process, `0` inside `gromox-http` | `3` |
 | `TIMEZONE` | Timezone | `Europe/Vienna` |
 | `TRUSTED_PROXIES` | Networks grommunio Files trusts as reverse proxies | the compose network |
 | `LOGFILE` | Setup log file path | `/var/log/grommunio-setup.log` |
@@ -354,7 +356,8 @@ docker compose build --pull
 docker compose up -d
 ```
 
-Database schema upgrades are applied automatically (gromox by `gromox-http`,
+Database schema upgrades are applied automatically (gromox by `gromox-istore`,
+or `gromox-http` with `ISTORE_STANDALONE=0`;
 Files by `occ upgrade`, MariaDB by `MARIADB_AUTO_UPGRADE`).
 
 ### Updating SSL certificates

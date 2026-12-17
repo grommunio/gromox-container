@@ -5,9 +5,9 @@
 # This image runs grommunio-office/files services using supervisord as PID 1,
 # eliminating the need for systemd, privileged mode, and sysbox runtime.
 
-FROM opensuse/leap:16.0
+FROM opensuse/leap:16.1
 
-ARG GROMMUNIO_REPO=openSUSE_Leap_16.0
+ARG GROMMUNIO_REPO=openSUSE_Leap_16.1
 
 RUN zypper -n install -y \
         iproute2    \
@@ -52,16 +52,18 @@ RUN	--mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/cr
 	  zypper -n refresh grommunio
 
 # Install grommunio packages (retry up to 3 times for transient download errors)
+# php8-sodium: grommunio Files (end-to-end encryption, password hashing).
+# OPcache is part of PHP itself since 8.5 (Leap 16.1); see config/opcache.ini.
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
     { [ ! -s /run/secrets/grommunio_repo ] || install -m 0600 /run/secrets/grommunio_repo /etc/zypp/credentials.d/grommunio; } && \
     zypper --non-interactive install -y vim nginx \
-         mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office \
+         mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium \
        || { echo "Retry 1..."; zypper clean -a; sleep 5; \
             zypper --non-interactive install -y vim nginx \
-              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office; } \
+              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium; } \
        || { echo "Retry 2..."; zypper clean -a; sleep 10; \
             zypper --non-interactive install -y vim nginx \
-              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office; }
+              mysql grommunio-common jq php-fpm redis grommunio-files rabbitmq-server grommunio-office php8-sodium; }
 
 # Install supervisord (Python 3.13 is the system default on openSUSE Leap 16)
 RUN --mount=type=secret,id=grommunio_repo --mount=type=tmpfs,target=/etc/zypp/credentials.d \
@@ -99,6 +101,12 @@ COPY gromox-office/config /home/config
 COPY gromox-office/entrypoint.sh gromox-office/configure.sh gromox-office/docker-entrypoint.sh /home/
 RUN chmod +x /home/entrypoint.sh /home/configure.sh /home/docker-entrypoint.sh && \
     ln -s /home/common/healthcheck.sh /home/healthcheck.sh
+
+# OPcache settings for grommunio Files; fail the build when OPcache or sodium is missing
+COPY gromox-office/config/opcache.ini /etc/php8/conf.d/zz-grommunio-opcache.ini
+RUN php-fpm -m | grep -qx 'Zend OPcache' && php-fpm -m | grep -qx sodium && \
+    [ "$(php -r 'echo ini_get("opcache.interned_strings_buffer");')" = 16 ] || \
+    { echo 'php-fpm lacks OPcache/sodium or the OPcache settings' >&2; exit 1; }
 
 COPY gromox-office/supervisord.conf /etc/supervisord.conf
 COPY gromox-office/supervisor.d /etc/supervisor.d

@@ -122,6 +122,24 @@ for c in ("gromox-core", "gromox-archive", "gromox-office"):
     bad = [l for l in r.stdout.splitlines() if "RUNNING" not in l and "Not started" not in l]
     check(f"supervisor all RUNNING in {c}", not bad and r.stdout.strip(), "; ".join(bad)[:300])
 
+# The Information Store (exmdb, port 5000) is served by gromox-istore or, with
+# istore_standalone=0, by gromox-http; it carries the FQDN as host_id so that
+# it runs the schema upgrades (mysql_adaptor schema_upgrade=host:FQDN).
+gxcfg = {}
+for line in dexec(CORE, "cat", "/etc/gromox/gromox.cfg").stdout.splitlines():
+    if "=" in line and not line.lstrip().startswith("#"):
+        k, v = line.split("=", 1)
+        gxcfg[k.strip()] = v.strip()
+try:
+    istore_mode = int(gxcfg.get("istore_standalone", "3"), 0)
+except ValueError:
+    istore_mode = -1
+want = "istore" if istore_mode & 1 else "http"
+r = dexec(CORE, "ss", "-tlnp", "sport = :5000")
+check(f"Information Store (exmdb :5000) served by gromox-{want}", f'(("{want}"' in r.stdout,
+      f"istore_standalone={gxcfg.get('istore_standalone')} " + r.stdout.strip().replace("\n", " | ")[-200:])
+check("gromox.cfg host_id is the FQDN (Information Store schema upgrades)", gxcfg.get("host_id") == FQDN, gxcfg.get("host_id", ""))
+
 # ── 2. HTTP surface via host ports ─────────────────────────────────────
 code, hdr = http_noredir(f"https://{HOST}:{HTTPS_PORT}/")
 loc = hdr.get("Location", "")
