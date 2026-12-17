@@ -5,9 +5,9 @@
 # This image runs grommunio-core services using supervisord as PID 1,
 # eliminating the need for systemd, privileged mode, and sysbox runtime.
 
-FROM opensuse/leap:16.0
+FROM opensuse/leap:16.1
 
-ARG GROMMUNIO_REPO=openSUSE_Leap_16.0
+ARG GROMMUNIO_REPO=openSUSE_Leap_16.1
 
 RUN zypper -n install -y \
         iproute2    \
