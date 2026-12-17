@@ -84,8 +84,8 @@ fi
 # ── Runtime directories ───────────────────────────────────────────
 # /run is empty on every container start and there is no systemd to apply the
 # packages' tmpfiles.d entries (/run/gromox, /run/grommunio, /run/php-fpm,
-# /run/redis, ...). Without them admin-api, php-fpm, zcore, delivery, event
-# and timer cannot bind their sockets.
+# /run/redis, ...). Without them admin-api, php-fpm, zcore, delivery and
+# event cannot bind their sockets.
 systemd-tmpfiles --create >/dev/null 2>&1 || true
 install -d -m 0775 -o gromox -g gromox /run/gromox
 install -d -m 0775 -o grommunio -g nginx /run/grommunio

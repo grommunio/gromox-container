@@ -333,7 +333,7 @@ if [ -n "${X500}" ]; then
   done
 fi
 
-# gromox-event/-timer run as gromox (like their units) and need their queue
+# gromox-event runs as gromox (like its unit) and needs its queue
 chown -R gromox:gromox /var/lib/gromox/queue 2>/dev/null || true
 chown grodav:grodav /var/lib/grommunio-dav 2>/dev/null || true
 
@@ -542,9 +542,6 @@ fi
 # Create missing queue directories and fix their ownership (a freshly seeded
 # or restored spool volume), then validate the configuration.
 postfix check >>"${LOGFILE}" 2>&1 || log "WARNING: postfix check reported problems, see ${LOGFILE}"
-
-# gromox-timer is not shipped by every gromox version
-if [ -x /usr/libexec/gromox/timer ]; then enable_program gromox-timer true; else enable_program gromox-timer false; fi
 
 # ── Chat ──────────────────────────────────────────────────────────
 if [ "${ENABLE_CHAT}" = "true" ] && [ -f "${CHAT_CONFIG}" ]; then

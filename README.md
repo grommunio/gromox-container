@@ -103,7 +103,6 @@ The main container running all core groupware services:
 | gromox-istore | `/usr/libexec/gromox/istore` | Information store (exmdb, [::1]:5000; see `ISTORE_STANDALONE`) |
 | gromox-midb | `/usr/libexec/gromox/midb` | Message index DB |
 | gromox-event | `/usr/libexec/gromox/event` | Event notification |
-| gromox-timer | `/usr/libexec/gromox/timer` | Scheduled tasks |
 | grommunio-admin-api | `uwsgi` | Admin REST API |
 | grommunio-antispam | `rspamd` | Spam filtering |
 | grommunio-chat | `grommunio-chat` | Messaging (optional) |
