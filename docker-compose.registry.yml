@@ -20,6 +20,8 @@ services:
     image: *mariadb-image
   archive-db:
     image: *mariadb-image
+  keycloak-db:
+    image: *mariadb-image
 
   gromox-core:
     image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-core:${GROMMUNIO_TAG:-2026.06}
@@ -29,4 +31,7 @@ services:
     build: !reset null
   gromox-office:
     image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-office:${GROMMUNIO_TAG:-2026.06}
+    build: !reset null
+  gromox-keycloak:
+    image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-keycloak:${GROMMUNIO_TAG:-2026.06}
     build: !reset null
