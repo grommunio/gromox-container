@@ -176,13 +176,17 @@ code, hdr, body = http(f"https://{HOST}:{ADMIN_PORT}/api/v1/login", "POST",
                        data=f"user=admin&pass={urllib.parse.quote(ADMIN_PASS)}".encode(),
                        headers={"Content-Type": "application/x-www-form-urlencoded"})
 token = None
+j = None
 try:
     j = json.loads(body)
     token = j.get("grommunioAuthJwt")
     CSRF["csrf"] = j.get("csrf")
 except Exception:
     pass
-check("admin API login", code == 200 and token, f"{code} {body[:120]!r}")
+# a login answer holds the session token and the CSRF value: show its keys only
+shown = ("keys: " + ", ".join(sorted(j)) if isinstance(j, dict) and {"grommunioAuthJwt", "csrf"} & set(j)
+         else repr(body[:120]))
+check("admin API login", code == 200 and token, f"{code} {shown}")
 
 if token:
     code, hdr, body = http(f"https://{HOST}:{ADMIN_PORT}/api/v1/domains", token=token)
