@@ -6,29 +6,46 @@ HTTP Host header, uses `docker exec` on the containers for a few internal
 checks, and creates a test domain with two users via the admin API.
 Only run it against a test deployment: it sends mail and creates accounts.
 
+Every run also checks that mail clients are asked for the mailbox password and
+nothing else (no OAuth for Outlook, EWS, ActiveSync, DAV, IMAP or POP3), with
+the sign-in through Keycloak switched on or off. With ENABLE_KEYCLOAK=bundled
+the Keycloak container of this project is checked as well: what it publishes
+below https://FQDN/auth/, and a sign-in to grommunio Web through its login
+page as alice@DOMAIN, with one wrong password before the right one.
+
 Environment (defaults in brackets):
   FQDN, DOMAIN            as in var.local.env            [mail.gxtest.local, gxtest.local]
   ADMIN_PASS              grommunio admin password        [Grommunio123!]
+  ENABLE_KEYCLOAK         as in var.local.env             [false]
+                          "bundled" runs the checks of the Keycloak container of this
+                          project, which is expected at https://FQDN/auth/ (the default
+                          of KEYCLOAK_URL). Any other value skips them: nothing here
+                          looks at a Keycloak server that is operated elsewhere.
+  KEYCLOAK_REALM          as in var.local.env             [grommunio]
   E2E_HOST                address of the docker host      [127.0.0.1]
   E2E_SMTP_PORT           host port published for SMTP    [25]
   E2E_HTTP_PORT, E2E_HTTPS_PORT, E2E_ADMIN_PORT, E2E_IMAP_PORT, E2E_IMAPS_PORT,
   E2E_SUBMISSION_PORT, E2E_SMTPS_PORT   other published ports [80 443 8443 143 993 587 465]
+  E2E_POP3_PORT, E2E_POP3S_PORT         published POP3 ports  [110 995]
   E2E_USER_PASS, E2E_USER2_PASS  passwords of the test users alice@/bob@DOMAIN
   E2E_EXEC_PREFIX         command prefix used instead of "docker exec", e.g.
                           "kubectl exec -n grommunio" (Kubernetes)      [docker exec]
   E2E_TARGET_<name>       maps a compose container name (gromox-core, gromox-archive,
-                          gromox-office, chat-db, archive-db; "-" written as "_") to the
-                          exec target, e.g. E2E_TARGET_gromox_core="grommunio-core-0 --"
+                          gromox-office, chat-db, archive-db, gromox-keycloak; "-" written
+                          as "_") to the exec target, e.g.
+                          E2E_TARGET_gromox_core="grommunio-core-0 --"
                           and E2E_TARGET_chat_db="grommunio-mariadb-0 --"
 
 Exit code 0 when all checks pass; prints PASS/FAIL per check. XFAIL marks a
 check that cannot pass with the packages in the tested images (the reason is
 printed); it does not count as a failure. SKIP marks a check that does not
-apply to this run.
+apply to this run (the reason is printed); the last line counts them.
 """
-import imaplib, json, os, re, smtplib, ssl, subprocess, sys, time, urllib.request, urllib.error, uuid
-from email.message import EmailMessage
+import html, imaplib, json, os, poplib, re, smtplib, ssl, subprocess, sys, time, urllib.request, urllib.error, uuid
+from email.message import EmailMessage, Message
 from email.utils import make_msgid, formatdate
+from http.client import HTTPException, HTTPSConnection
+from http.cookiejar import CookieJar
 
 FQDN = os.environ.get("FQDN", "mail.gxtest.local")
 DOMAIN = os.environ.get("DOMAIN", "gxtest.local")
@@ -47,7 +64,12 @@ IMAP_PORT = int(os.environ.get("E2E_IMAP_PORT", "143"))
 IMAPS_PORT = int(os.environ.get("E2E_IMAPS_PORT", "993"))
 SUBMISSION_PORT = int(os.environ.get("E2E_SUBMISSION_PORT", "587"))
 SMTPS_PORT = int(os.environ.get("E2E_SMTPS_PORT", "465"))
+POP3_PORT = int(os.environ.get("E2E_POP3_PORT", "110"))
+POP3S_PORT = int(os.environ.get("E2E_POP3S_PORT", "995"))
 EXEC_PREFIX = os.environ.get("E2E_EXEC_PREFIX", "docker exec").split()
+# an empty value is the default, as for the containers
+KEYCLOAK = os.environ.get("ENABLE_KEYCLOAK") or "false"
+REALM = os.environ.get("KEYCLOAK_REALM") or "grommunio"
 
 
 def exec_target(container):
@@ -71,6 +93,15 @@ def check(name, ok, info="", xfail=""):
         return
     results.append((name, bool(ok), info))
     print(f"{'PASS' if ok else 'FAIL'}  {name}  {info}")
+
+
+skipped = []
+
+
+def skip(name, why):
+    """A check that does not apply to this run; why names what it would need."""
+    skipped.append(name)
+    print(f"SKIP  {name}  {why}")
 
 
 CSRF = {"token": None, "csrf": None}
@@ -109,6 +140,61 @@ def http_noredir(url):
             return r.status, dict(r.headers)
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers)
+
+
+def request(target, method="GET", data=None, headers=None, jar=None):
+    """One request to the HTTPS port: the target is sent as written, no redirect
+    is followed. Returns status, headers and body; status 0 and the error as
+    body when no answer came. jar: a CookieJar for https://FQDN/."""
+    page = urllib.request.Request(f"https://{FQDN}{target}", method=method) if jar is not None else None
+    conn = HTTPSConnection(HOST, HTTPS_PORT, context=ctx, timeout=30)
+    try:
+        conn.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", FQDN)
+        for k, v in (headers or {}).items():
+            conn.putheader(k, v)
+        if page is not None:
+            jar.add_cookie_header(page)
+            if page.has_header("Cookie"):
+                conn.putheader("Cookie", page.get_header("Cookie"))
+        if data is not None:
+            conn.putheader("Content-Length", str(len(data)))
+        conn.endheaders(data)
+        r = conn.getresponse()
+        body = r.read()
+        if page is not None:
+            jar.extract_cookies(r, page)
+        return r.status, r.headers, body
+    except (OSError, HTTPException) as e:
+        return 0, Message(), str(e).encode()
+    finally:
+        conn.close()
+
+
+def below_fqdn(url):
+    """Request target of an address below https://FQDN/, None for any other address."""
+    p = urllib.parse.urlsplit(url)
+    if p.scheme != "https" or p.netloc.lower() not in (FQDN.lower(), FQDN.lower() + ":443"):
+        return None
+    return (p.path or "/") + ("?" + p.query if p.query else "")
+
+
+def browse(url, jar, method="GET", data=None, headers=None):
+    """request() that follows redirects, but only below https://FQDN/: the
+    passwords and cookies of the test users go nowhere else. Returns status,
+    headers and body of the last answer and its address."""
+    code, hdr, body = 0, Message(), b"not an address below https://FQDN/"
+    for _ in range(10):
+        target = below_fqdn(url)
+        if target is None:
+            break
+        code, hdr, body = request(target, method, data, headers, jar)
+        if code not in (301, 302, 303, 307, 308) or not hdr.get("Location"):
+            break
+        url = urllib.parse.urljoin(url, hdr["Location"])
+        if code in (301, 302, 303):
+            method, data, headers = "GET", None, None
+    return code, hdr, body, url
 
 
 def dexec(container, *cmd):
@@ -487,7 +573,7 @@ if form_rejected:
     rc = archived_rcpts(subj_form)
     check("archive: rejected <domain!user> recipient is not recorded as that user", USER in rc and USER2 not in rc, f"rcpt: {sorted(rc)}")
 else:
-    print(f"SKIP  archive: rejected <domain!user> recipient is not recorded as that user  postfix accepted <{FORM}> from this client")
+    skip("archive: rejected <domain!user> recipient is not recorded as that user", f"postfix accepted <{FORM}> from this client")
 
 # ── 8. Files: login with grommunio credentials through the proxy ──────
 import base64
@@ -534,7 +620,7 @@ for _ in range(12):
         break
     time.sleep(5)  # the run has not started or is still at work
 if r.returncode == 3:
-    print(f"SKIP  {SCHEMA_UPGRADE}  the setup log of gromox-archive is not a file: the result is in the container log")
+    skip(SCHEMA_UPGRADE, "the setup log of gromox-archive is not a file: the result is in the container log")
 elif r.returncode == 4:
     check(SCHEMA_UPGRADE, False, xfail="gromox-archive in the tested image has no schema upgrade program")
 else:
@@ -575,8 +661,272 @@ else:
     check("postfix mynetworks is loopback only (Kubernetes: never trust the pod network)", mn2.split() == ["127.0.0.0/8", "[::1]/128"], mn2[:120])
 check("grommunio-index runs as groindex:groweb", r.returncode == 0, (r.stdout + r.stderr)[:200].replace("\n", " "))
 
+# ── 13. bundled Keycloak: what is public, sign-in to grommunio Web ────
+KC_HEALTHY = "Keycloak container is healthy by its own health check"
+KC_ISSUER = "Keycloak discovery document at the public address names the public issuer"
+KC_NOT_PUBLIC = "public listener answers 404 for {}, however the path is written"
+KC_LOGIN_PAGE = "grommunio Web sends the browser to the login page of Keycloak"
+KC_WRONG_PASSWORD = "Keycloak refuses a wrong password"
+KC_SIGN_IN = "sign-in to grommunio Web through the login page of Keycloak"
+KC_OWN_LOGIN = "a password posted to the login of grommunio Web itself does not sign in"
+KC_NO_TOKEN = "service=token with a string that is no token: no session, gromox-zcore keeps its process id"
+KC_SIGN_OUT = "sign-out of grommunio Web ends the session, at Keycloak as well"
+KC_VERSION = "gromox-core and gromox-keycloak hold the same gromox package"
+
+# lower case, as the containers write the name into the address of Keycloak
+ISSUER = f"https://{FQDN.lower()}/auth/realms/{REALM}"
+NOT_PUBLIC = (
+    ("the realm document", (f"/auth/realms/{REALM}", f"/auth/realms/{REALM}/")),
+    ("the account console", (f"/auth/realms/{REALM}/account", f"/auth/realms/{REALM}/account/")),
+    ("the administration console", ("/auth/admin/", "/auth/admin/master/console/", f"/auth/admin/{REALM}/console/")),
+    ("the administration interface", ("/auth/admin/realms", f"/auth/admin/realms/{REALM}/users", "/auth/admin/serverinfo")),
+    ("realm master", ("/auth/realms/master/", "/auth/realms/master/.well-known/openid-configuration",
+                      "/auth/realms/master/protocol/openid-connect/certs")),
+    ("client registration", (f"/auth/realms/{REALM}/clients-registrations/openid-connect",
+                             f"/auth/realms/{REALM}/clients-registrations/default")),
+    ("SAML and identity brokering", (f"/auth/realms/{REALM}/protocol/saml", f"/auth/realms/{REALM}/protocol/saml/descriptor",
+                                     f"/auth/realms/{REALM}/broker/e2e/endpoint")),
+    ("health and metrics", ("/auth/health", "/auth/health/ready", "/auth/health/live", "/auth/metrics")),
+    ("another realm", (f"/auth/realms/{REALM}-e2e/.well-known/openid-configuration",
+                       f"/auth/realms/{REALM}-e2e/protocol/openid-connect/certs")),
+    ("a published address without its last slash", (f"/auth/realms/{REALM}/protocol/openid-connect",
+                                                    f"/auth/realms/{REALM}/login-actions", "/auth/resources")),
+)
+PUBLISHED = (f"realms/{REALM}/protocol/openid-connect/certs", f"realms/{REALM}/login-actions/authenticate",
+             f"realms/{REALM}/.well-known/openid-configuration", "resources/e2e")
+PUBLISHED_BELOW = (f"realms/{REALM}/protocol/openid-connect/", f"realms/{REALM}/login-actions/", "resources/")
+
+
+def written(path):
+    """The forms in which a path below /auth/ is asked for: as it is, with a
+    slash written as %2F, and in forms that the web server and Keycloak read
+    differently. The web server chooses what it publishes by the decoded path
+    with every "../" resolved, Keycloak gets the path as the client wrote it.
+    """
+    plain = path.rstrip("/")
+    head, _, tail = plain.rpartition("/")
+    below = path[len("/auth/"):]
+    back = "..%2F" * (plain.count("/") - 1)
+    forms = [path, head + "%2F" + tail + path[len(plain):]]
+    forms += [plain + "/" + back + p.replace("/", "%2F") for p in PUBLISHED]
+    for prefix in PUBLISHED_BELOW:
+        forms += [f"/auth/{prefix}" + (".." + sep) * prefix.count("/") + below.replace("/", sep)
+                  for sep in ("%2F", "%252F", ";/", "\\")]
+        forms.append(f"/auth/{prefix}e2e#/" + "../" * (prefix.count("/") + 1) + below)
+    return forms
+
+
+def login_form(body):
+    """Address the login form of a page of Keycloak posts to ("" when the page has none)."""
+    m = re.search(rb'<form\b[^>]*\baction="([^"]+)"', body)
+    url = html.unescape(m.group(1).decode(errors="replace")) if m else ""
+    return url if url.startswith(f"{ISSUER}/login-actions/authenticate?") else ""
+
+
+def login_page(jar):
+    """Opens grommunio Web without a session and follows its page to Keycloak.
+    Returns the address the login form posts to (or "") and what was found."""
+    code, hdr, body = request("/web/", jar=jar)
+    m = re.search(rb'<meta\b[^>]*\bhttp-equiv="refresh"[^>]*\bcontent="\d+;\s*url=([^"]+)"', body, re.I)
+    url = html.unescape(m.group(1).decode(errors="replace")) if m else ""
+    if not url.startswith(f"{ISSUER}/protocol/openid-connect/auth?"):
+        return "", f"GET /web/ -> {code}, " + (f"refresh to {url.split('?')[0]}" if url else "page without a refresh to another address")
+    code, hdr, body, url = browse(url, jar)
+    return login_form(body), f"GET /web/ -> refresh to {ISSUER}/protocol/openid-connect/auth -> {code} {urllib.parse.urlsplit(url).path}"
+
+
+def signed_in(jar):
+    """User of the grommunio Web session of this browser ("" when nobody is signed in)."""
+    code, hdr, body = request("/web/grommunio.php?service=authenticated", jar=jar)
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return ""
+    return (answer.get("username") or "?") if code == 200 and answer.get("authenticated") is True else ""
+
+
+URLENCODED = {"Content-Type": "application/x-www-form-urlencoded"}
+if KEYCLOAK != "bundled":
+    why = ("ENABLE_KEYCLOAK=true: the Keycloak server is operated elsewhere, this check is for the bundled one" if KEYCLOAK == "true"
+           else f"no bundled Keycloak in this run (ENABLE_KEYCLOAK={KEYCLOAK})")
+    for name in (KC_HEALTHY, KC_ISSUER, *(KC_NOT_PUBLIC.format(what) for what, _ in NOT_PUBLIC), KC_LOGIN_PAGE,
+                 KC_WRONG_PASSWORD, KC_SIGN_IN, KC_OWN_LOGIN, KC_NO_TOKEN, KC_SIGN_OUT, KC_VERSION):
+        skip(name, why)
+else:
+    for _ in range(36):
+        r = dexec("gromox-keycloak", "/home/healthcheck.sh")
+        if r.returncode == 0:
+            break
+        time.sleep(5)
+    check(KC_HEALTHY, r.returncode == 0, (r.stdout + r.stderr).strip()[-200:].replace("\n", " | "))
+
+    code, hdr, body = request(f"/auth/realms/{REALM}/.well-known/openid-configuration")
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        doc = {}
+    elsewhere = sorted(k for k, v in doc.items() if isinstance(v, str) and v.startswith("http") and not (v + "/").startswith(ISSUER + "/"))
+    check(KC_ISSUER, code == 200 and doc.get("issuer") == ISSUER and not elsewhere,
+          f"{code} issuer={doc.get('issuer')!r}" + (f", elsewhere: {', '.join(elsewhere)}" if elsewhere else ""))
+
+    # a 404 with another body than the web server's own page came from Keycloak
+    code0, hdr0, page0 = request("/auth/")
+    for what, paths in NOT_PUBLIC:
+        forms = [form for path in paths for form in written(path)]
+        bad = [f"{form} -> {code}" + ("" if code != 404 else " from Keycloak") for form in forms
+               for code, hdr, body in (request(form),) if (code, body) != (404, page0)]
+        check(KC_NOT_PUBLIC.format(what), code0 == 404 and not bad,
+              (f"GET /auth/ -> {code0}; " if code0 != 404 else "") + (", ".join(bad)[:400] or f"{len(forms)} requests"))
+
+    # gromox-core switches grommunio Web over about a minute after its start
+    browser = CookieJar()
+    for _ in range(36):
+        action, found = login_page(browser)
+        if action:
+            break
+        time.sleep(5)
+    check(KC_LOGIN_PAGE, action, found)
+
+    # Keycloak locks an account for a while when two failed sign-ins follow each
+    # other within seconds: one wrong password per run, and a pause after it.
+    def sign_in(action, user, password):
+        return browse(action, browser, "POST", urllib.parse.urlencode({"username": user, "password": password, "credentialId": ""}).encode(), URLENCODED)
+
+    code, hdr, body, url = sign_in(action, USER, uuid.uuid4().hex) if action else (0, Message(), b"", "")
+    again = login_form(body)
+    check(KC_WRONG_PASSWORD, code == 200 and again and not signed_in(browser),
+          f"{code} {urllib.parse.urlsplit(url).path}, " + ("login form shown again" if again else "no login form in the answer"))
+    time.sleep(3)
+    if not again:
+        again, found = login_page(browser)
+    code, hdr, body, url = sign_in(again, USER, USER_PASS) if again else (0, Message(), b"", "")
+    who = signed_in(browser)
+    check(KC_SIGN_IN, code == 200 and urllib.parse.urlsplit(url).path == "/web/" and who == USER,
+          f"{code} {urllib.parse.urlsplit(url).path}, session of {who or 'nobody'}")
+
+    visitor = CookieJar()
+    request("/web/", jar=visitor)
+    data = urllib.parse.urlencode({"username": USER2, "password": USER2_PASS}).encode()
+    code, hdr, body, url = browse(f"https://{FQDN}/web/?logon", visitor, "POST", data, URLENCODED)
+    code2, hdr, body = request("/web/grommunio.php?service=authenticate", "POST", data, URLENCODED, visitor)
+    who = signed_in(visitor)
+    check(KC_OWN_LOGIN, code == 200 and code2 == 401 and not who,
+          f"login form -> {code} {urllib.parse.urlsplit(url).path}, service=authenticate -> {code2}, session of {who or 'nobody'}")
+
+    # gromox-zcore reads the tokens of grommunio Web: it must survive a bad one
+    def zcore_pid():
+        return dexec(CORE, "supervisorctl", "pid", "gromox-zcore").stdout.strip()
+
+    pid = zcore_pid()
+    visitor = CookieJar()
+    request("/web/", jar=visitor)
+    code, hdr, body = request("/web/grommunio.php?service=token", "POST", b"token=this-is-not-a-token", URLENCODED, visitor)
+    time.sleep(2)  # a service that went down is back under another process id by now
+    who, after = signed_in(visitor), zcore_pid()
+    check(KC_NO_TOKEN, code == 401 and not who and pid.isdigit() and int(pid) > 0 and after == pid,
+          f"{code}, session of {who or 'nobody'}, gromox-zcore pid {pid} -> {after}")
+
+    # with a live Keycloak session the browser would be signed in again at once
+    code, hdr, body, url = browse(f"https://{FQDN}/web/?logout", browser,
+                                  headers={"Referer": f"https://{FQDN}/web/", "Sec-Fetch-Site": "same-origin"})
+    who = signed_in(browser)
+    action, found = login_page(browser)
+    check(KC_SIGN_OUT, code == 200 and not who and action,
+          f"{code} {urllib.parse.urlsplit(url).path}, session of {who or 'nobody'}, then: {found}")
+
+    # pam_gromox in gromox-keycloak must be of the same build as gromox-core
+    versions = [dexec(c, "rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", "gromox") for c in (CORE, "gromox-keycloak")]
+    check(KC_VERSION, all(v.returncode == 0 for v in versions) and versions[0].stdout == versions[1].stdout,
+          " / ".join((v.stdout + v.stderr).strip()[:80] for v in versions))
+
+# ── 14. mail clients sign in with the mailbox password, nothing else ──
+# runs last: with the bundled Keycloak a user has signed in through it by now
+def challenges(hdr):
+    """Authentication schemes an answer offers, lower case."""
+    schemes = []
+    for value in hdr.get_all("WWW-Authenticate") or []:
+        # commas outside quotes; a part without "name=" begins a challenge
+        for part in re.split(r',(?=(?:[^"]*"[^"]*")*[^"]*$)', value):
+            m = re.match(r'\s*([^\s=,"]+)(\s*=)?', part)
+            if m and not m.group(2):
+                schemes.append(m.group(1).lower())
+    return schemes
+
+MAPI = {"Content-Type": "application/mapi-http", "X-RequestType": "PING",
+        "X-RequestId": "{%s}:1" % uuid.uuid4(), "X-ClientInfo": "{%s}:1" % uuid.uuid4()}
+SOAP = {"Content-Type": "text/xml; charset=utf-8"}
+for what, method, target, headers, data in (
+        ("Outlook MAPI/HTTP mailbox", "POST", f"/mapi/emsmdb/?MailboxId={USER}", MAPI, b""),
+        ("Outlook MAPI/HTTP address book", "POST", f"/mapi/nspi/?MailboxId={USER}", MAPI, b""),
+        ("Outlook RPC over HTTP", "RPC_IN_DATA", f"/rpc/rpcproxy.dll?{FQDN}:6001", {}, None),
+        ("EWS", "POST", "/EWS/Exchange.asmx", SOAP, b""),
+        ("Autodiscover", "POST", "/Autodiscover/Autodiscover.xml", SOAP, b""),
+        ("offline address book", "GET", "/OAB/oab.xml", {}, None),
+        ("ActiveSync", "OPTIONS", "/Microsoft-Server-ActiveSync", {}, None),
+        ("DAV", "PROPFIND", "/dav/", {"Depth": "0"}, None)):
+    code, hdr, body = request(target, method, data, headers)
+    check(f"{what} asks for Basic authentication and offers nothing else", code == 401 and set(challenges(hdr)) == {"basic"},
+          f"{method} {target} -> {code} {hdr.get_all('WWW-Authenticate') or 'without WWW-Authenticate'}")
+
+def imap_capabilities(port, starttls):
+    """What the IMAP server announces: when the connection opens, and again after STARTTLS."""
+    m = imaplib.IMAP4(HOST, port, timeout=30) if starttls else imaplib.IMAP4_SSL(HOST, port, ssl_context=ctx, timeout=30)
+    seen = [m.capabilities]
+    if starttls:
+        m.starttls(ctx)
+        seen.append(m.capabilities)
+    m.logout()
+    return seen
+
+def pop3_capabilities(port, starttls):
+    """What the POP3 server announces: when the connection opens, and again after STLS."""
+    p = poplib.POP3(HOST, port, timeout=30) if starttls else poplib.POP3_SSL(HOST, port, context=ctx, timeout=30)
+    seen = [p.capa()]
+    if starttls:
+        p.stls(ctx)
+        seen.append(p.capa())
+    p.quit()
+    return [[" ".join([k, *v]) for k, v in c.items()] for c in seen]
+
+for what, capabilities, port, starttls in (("IMAP (143)", imap_capabilities, IMAP_PORT, True), ("IMAPS (993)", imap_capabilities, IMAPS_PORT, False),
+                                           ("POP3 (110)", pop3_capabilities, POP3_PORT, True), ("POP3S (995)", pop3_capabilities, POP3S_PORT, False)):
+    name = f"{what} offers no sign-in with a token" + (", before and after STARTTLS" if starttls else "")
+    try:
+        seen = capabilities(port, starttls)
+        # AUTH=XOAUTH2, AUTH=OAUTHBEARER (IMAP), SASL ... XOAUTH2 (POP3)
+        bad = sorted({c for caps in seen for c in caps if "OAUTH" in c.upper()})
+        auth = sorted({c for caps in seen for c in caps if "AUTH" in c.upper() or "SASL" in c.upper()})
+        check(name, not bad and len(seen) == 1 + starttls, ", ".join(bad or auth) or "no sign-in mechanism announced")
+    except Exception as e:
+        check(name, False, str(e))
+
+# options that offer mail clients a token sign-in or change what they must send
+TOKEN_OPTIONS = "http_auth_outlook|oauth2_[a-z0-9_]*|oidc_[a-z0-9_]*|imap_auth_oidc|zcore_auth_oidc|http_auth_basic|http_auth_spnego|http_enforce_auth"
+r = dexec(CORE, "sh", "-c", "cd /etc/gromox || exit 3; "
+          f"grep -rIioE '^[[:space:]]*({TOKEN_OPTIONS})[[:space:]]*=' .; echo \"files: $(find . -type f | wc -l)\"")
+lines = r.stdout.splitlines()
+last = lines[-1] if lines else ""
+check("gromox configuration sets no option for a token sign-in of mail clients",
+      r.returncode == 0 and re.fullmatch(r"files:\s*[1-9]\d*", last) and len(lines) == 1, ", ".join(lines)[:300] or r.stderr.strip()[:200])
+r = dexec(CORE, "sh", "-c", "ls -d /etc/gromox/gromox.cfg /etc/gromox/oidc_bridge.json /etc/gromox/http/oidc_bridge.json 2>/dev/null")
+check("gromox has no oidc_bridge.json", r.stdout.split() == ["/etc/gromox/gromox.cfg"], " ".join(r.stdout.split()) or r.stderr.strip()[:200])
+# unset or "legacy" is the sign-in with the mailbox password
+r = dexec(CORE, "cat", "/etc/grommunio-sync/grommunio-sync.conf.php")
+modes = re.findall(r"""^\s*define\s*\(\s*['"]OIDC_AUTH_MODE['"]\s*,\s*['"]?([^'")]*)""", r.stdout, re.M | re.I)
+check("grommunio Sync signs in with the mailbox password (OIDC_AUTH_MODE)",
+      r.returncode == 0 and "<?php" in r.stdout and all(m_.strip().lower() == "legacy" for m_ in modes),
+      f"OIDC_AUTH_MODE: {', '.join(modes) or 'not set'}" if r.returncode == 0 else r.stderr.strip()[:200])
+
+# the addresses a token sign-in of Outlook would use
+code0, hdr0, page0 = request(f"/e2e-{uuid.uuid4().hex[:12]}/")
+for target in ("/adfs/", "/adfs/.well-known/openid-configuration", "/oidc/", "/common/v2.0/.well-known/openid-configuration"):
+    code, hdr, body = request(target)
+    check(f"GET {target} -> 404, as for an address that does not exist", code == 404 and (code, body) == (code0, page0),
+          f"{code}, {len(body)} bytes; an address that does not exist: {code0}, {len(page0)} bytes")
+
 failed = [n for n, ok, _ in results if not ok]
-print(f"\n{len(results) - len(failed)}/{len(results)} checks passed" + (f", {len(xfailed)} expected failures (XFAIL)" if xfailed else ""))
+print(f"\n{len(results) - len(failed)}/{len(results)} checks passed" + (f", {len(xfailed)} expected failures (XFAIL)" if xfailed else "")
+      + (f", {len(skipped)} skipped (SKIP)" if skipped else ""))
 if failed:
     print("FAILED:", *failed, sep="\n  - ")
 sys.exit(1 if failed else 0)
