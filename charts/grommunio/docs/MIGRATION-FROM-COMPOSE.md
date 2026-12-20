@@ -11,7 +11,7 @@ Translate `var.env` / `var.local.env`:
 |---|---|
 | `FQDN`, `DOMAIN`, `TIMEZONE`, `RELAYHOST`, `MESSAGE_SIZE_LIMIT`, `INDEX_SCHEDULE`, `X500` | `grommunio.*` (`messageSizeLimit` for `MESSAGE_SIZE_LIMIT`) |
 | `ISTORE_STANDALONE` and other variables that have no value of their own | `core.extraEnv` (one container) or `grommunio.extraEnv` (all three) |
-| `ENABLE_CHAT/FILES/OFFICE/ARCHIVE`, `ARCHIVE_*`, `ENABLE_KEYCLOAK`, `KEYCLOAK_*` | `features.*` |
+| `ENABLE_CHAT/FILES/OFFICE/ARCHIVE`, `ARCHIVE_*`, `ENABLE_KEYCLOAK`, `KEYCLOAK_*` | `features.*` (`ENABLE_KEYCLOAK=true` only; for `bundled` see below) |
 | `ADMIN_PASS`, `*_ADMIN_PASS`, `*_MYSQL_PASS`, `KEYCLOAK_CLIENT_SECRET` | `secrets.values.*` or `secrets.existingSecret` (use the OLD passwords: they are stored in the databases) |
 | `*_MYSQL_HOST/USER/DB` | bundled MariaDB (`externalDatabase.<comp>.database/user` for the names) or `externalDatabase.*` |
 | `SSL_INSTALL_TYPE=0/2/3`, `SSL_BUNDLE`, `SSL_KEY` | `tls.mode` (`existingSecret` with your current certificate, or `certManager`) |
@@ -25,6 +25,32 @@ shorter one, also when it is the old password. Choose a new one in that case
 and, after step 6, set it for the `admin` user as well (UPGRADING.md,
 "Changing passwords"): `helm test` logs in to the admin API with the value of
 the Secret.
+
+The chart contains no Keycloak server: the bundled Keycloak of the
+docker-compose deployment (`ENABLE_KEYCLOAK=bundled`, Compose profile
+`keycloak`) cannot be taken along as it is. `features.keycloak.enabled` is
+`true` or `false` and stands for a Keycloak server that you operate. The
+service `keycloak-db`, its volume `keycloak_mysql_data` and the variables
+that only the bundled Keycloak uses have no counterpart in the chart. If the
+compose installation uses the bundled Keycloak:
+
+1. Switch the sign-in off there before step 2: set `ENABLE_KEYCLOAK=false`
+   in `var.local.env` and run `docker compose up -d`. gromox-core then
+   removes what the sign-in wrote to `/etc/gromox`, among it the marker of
+   the activation, so that step 5 does not copy it, and grommunio Web uses
+   its password login again. Its log then has the line
+   `Keycloak sign-in: off`. A line that begins with
+   `ERROR: Keycloak sign-in: off, but` names a file that gromox-core could
+   not remove: remove it before you go on (README of the image repository,
+   "Switching the sign-in off").
+2. Migrate with `features.keycloak.enabled: false`. Users, passwords and
+   mailboxes are in grommunio and are not affected. What existed only in the
+   bundled Keycloak is not migrated: second factors, sessions and settings
+   made in its administration console.
+3. To use single sign-on on Kubernetes, set up a Keycloak server of your own
+   and name it in `features.keycloak.*` and
+   `secrets.values.KEYCLOAK_CLIENT_SECRET` (README of the image repository,
+   "Single sign-on with a Keycloak server operated elsewhere").
 
 ## 2. Stop the compose stack and dump the databases
 

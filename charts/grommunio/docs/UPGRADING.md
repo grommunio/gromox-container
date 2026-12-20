@@ -387,7 +387,29 @@ helm upgrade grommunio ... -f my-values.yaml
     mount a file with these three locations into
     `/etc/grommunio-common/nginx/locations.d/` (`core.extraVolumes` and
     `core.extraVolumeMounts` with a `subPath`). `features.keycloak` connects
-    to a Keycloak server that you run, as before.
+    to a Keycloak server that you run, as before. The Keycloak container
+    that the docker-compose deployment can run (`ENABLE_KEYCLOAK=bundled`)
+    is not part of the chart.
+  * With `features.keycloak.enabled: true`, an installation needs no change
+    for the upgrade: the first start of a `gromox-core` build that has the
+    program `keycloak-watch` takes it over as it is, and grommunio Web keeps
+    signing in through Keycloak. That includes a client without a secret (a
+    public client: no `KEYCLOAK_CLIENT_SECRET` in the Secret, or an empty
+    one). What the image does differently from then on: that program asks
+    the Keycloak server for its signing key once a minute, so a new key no
+    longer needs a restart of the core pod; the key is read from
+    the realm document (`<url>realms/<realm>`), and `features.keycloak.url`
+    works with and without a slash at its end; once an hour the program asks
+    the server whether it still accepts the client of grommunio Web, and
+    logs a `WARNING:` line when it does not; a missing
+    `features.keycloak.url`, `realm` or `clientId` and a malformed value are
+    logged as an `ERROR:` line; an installation that never signed in
+    through Keycloak keeps the password login of grommunio Web until the
+    server answers and accepts the client; and once the sign-in is
+    activated, grommunio Web accepts no password until
+    `features.keycloak.enabled` is `false` again, also while the Keycloak
+    server does not answer. See the README of the image repository, "Single
+    sign-on with a Keycloak server operated elsewhere".
   * The MariaDB image has no package manager any more, and its `/bin/sh` is
     bash instead of dash. To add packages, build an image from the official
     `docker.io/library/mariadb:11.8` and name it in `image.mariadb.registry`,

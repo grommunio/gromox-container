@@ -15,7 +15,8 @@ orchestration tools.
 | Postfix trust | the compose network is trusted (`mynetworks` from the routing table) | loopback only (`POSTFIX_MYNETWORKS=""`); archive/office use a dedicated listener (`POSTFIX_INTERNAL_RELAY_PORT`) |
 | Hairpin to `https://FQDN` | works through the Docker bridge | `/etc/hosts` alias to the internal Service (`FQDN_INTERNAL_TARGET` or `hostAliases`) |
 | Logs | files under `/var/log` inside the container | stdout/stderr (`LOG_TO_STDOUT=true`) |
-| Health | `healthcheck.sh` (every program) | `healthcheck.sh --essential` (programs in `HEALTHCHECK_ESSENTIAL`) |
+| Health | `healthcheck.sh` (every program except those in `HEALTHCHECK_OPTIONAL`) | `healthcheck.sh --essential` (programs in `HEALTHCHECK_ESSENTIAL`) |
+| Single sign-on | `ENABLE_KEYCLOAK=true` (a Keycloak server operated elsewhere) or `bundled` (the container `gromox-keycloak` of the Compose profile `keycloak`) | `ENABLE_KEYCLOAK=true` only (`features.keycloak` in the chart). The chart has no Keycloak container: the bundled Keycloak is for docker-compose only |
 | IPv6 | the compose network has `enable_ipv6: true` | the pods need IPv6 enabled (a link-local address is enough): the gromox processes connect to `[::1]` and look the address up with `AI_ADDRCONFIG`, which fails without a non-loopback IPv6 address |
 
 ## Environment variables
@@ -32,6 +33,7 @@ All images:
 | `CERT_WATCH_RESTART` | core: `gromox-http gromox-imap gromox-pop3`, office: `ds-docservice ds-converter` | supervisor programs restarted on rotation (they do not reload certificates) |
 | `SSL_CA` | | with `SSL_INSTALL_TYPE=3`: a CA certificate file installed as trust anchor for in-container calls to `https://FQDN` (e.g. `ca.crt` of a Kubernetes TLS Secret issued by a private cert-manager CA). Without it, CA certificates contained in `SSL_BUNDLE` are used. |
 | `HEALTHCHECK_ESSENTIAL` | set per image | programs checked by `healthcheck.sh --essential`; programs with `autostart=false` are ignored |
+| `HEALTHCHECK_OPTIONAL` | gromox-core: `keycloak-watch` | programs that `healthcheck.sh` without an argument does not count; one that is not running is printed as `not counted (HEALTHCHECK_OPTIONAL): ...` and does not change the status. `healthcheck.sh --essential` does not read the variable while `HEALTHCHECK_ESSENTIAL` is set |
 | `SEED_DIR` | `/usr/share/gromox-container/seed` | location of the volume seed snapshot |
 
 gromox-archive and gromox-office additionally:

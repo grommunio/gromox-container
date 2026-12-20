@@ -86,6 +86,29 @@ OpenShift: the application pods need the `anyuid` SCC.
 * Behind an Ingress the core nginx trusts `X-Forwarded-For` only from
   `network.trustedProxyCIDRs`; narrow this list in multi-tenant clusters.
 
+## Single sign-on
+
+The chart contains no Keycloak server. `features.keycloak.enabled: true`
+signs grommunio Web in through a Keycloak server that you operate
+(`features.keycloak.url`, `realm` and `clientId`; the client secret is the
+key `KEYCLOAK_CLIENT_SECRET` of the chart Secret). The Keycloak container
+that the docker-compose deployment can run (`ENABLE_KEYCLOAK=bundled`) is
+not part of the chart.
+
+* Single sign-on changes the browser sign-in of grommunio Web. Mail clients
+  are not affected: IMAP, POP3, SMTP, ActiveSync, Outlook (MAPI/HTTP, EWS)
+  and CalDAV/CardDAV keep accepting the mailbox password. A second factor
+  configured in Keycloak therefore protects the browser sign-in only.
+* gromox opens the mailbox whose address, alias or alternative name equals
+  the claim `email` of a token, and it accepts every token of the realm. Use
+  a realm of its own for the mail system, in which users cannot register
+  themselves and cannot change their e-mail address, and in which no
+  identity provider supplies unverified addresses. Whoever can administer
+  that realm can sign in as any user.
+* Once the sign-in is activated, grommunio Web accepts no password until
+  `features.keycloak.enabled` is `false` again, also while the Keycloak
+  server does not answer.
+
 ## Supply chain
 
 * Images: `container.grommunio.com/{community,supported}/gromox-{core,archive,office}`,

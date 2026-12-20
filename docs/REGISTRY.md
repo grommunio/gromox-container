@@ -6,14 +6,16 @@ grommunio publishes the images and the Helm chart on
 | Path | Access | Content |
 |---|---|---|
 | `community/gromox-{core,archive,office}` | public, no login | built from the grommunio community packages |
+| `community/gromox-keycloak` | public, no login | Keycloak for the optional single sign-on of the Docker Compose deployment (Compose profile `keycloak`), built from the grommunio community packages. Not used by the Helm chart |
 | `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates, reduced to what MariaDB needs at run time (`mariadb/Dockerfile`); used by the Helm chart and by `docker-compose.registry.yml` |
 | `community/charts/grommunio` | public | Helm chart (OCI) |
 | `supported/gromox-{core,archive,office}` | grommunio subscription credentials | built from the grommunio supported packages |
+| `supported/gromox-keycloak` | grommunio subscription credentials | the Keycloak image, built from the grommunio supported packages |
 
 ## Tags
 
-`gromox-core`, `gromox-archive` and `gromox-office` are tagged with the
-grommunio release they contain and with their build:
+`gromox-core`, `gromox-archive`, `gromox-office` and `gromox-keycloak` are
+tagged with the grommunio release they contain and with their build:
 
 * release: the version of the `grommunio-release` package in the package
   repository the image was built from, for example `2026.06.3`. Its first two
@@ -28,7 +30,7 @@ grommunio release they contain and with their build:
 | `<release>` | `2026.06.3` | newest build of that release | with every build, until the next release is published |
 | `<line>` | `2026.06` | newest build of the release line | with every build, also on to the next release of the line (`2026.06.4`), not to the next line |
 | `latest` | | newest build of the newest release | with every build |
-| `2026.11` | | the same image as `2026.06` | deprecated, see below |
+| `2026.11` | | the same image as `2026.06`; not for `gromox-keycloak` | deprecated, see below |
 
 `community/mariadb` is tagged `11.8` (newest build) and `11.8-<build>`.
 The registry removes old builds after a while.
@@ -52,6 +54,17 @@ Helm chart 0.2.0. It did not name a grommunio release and is deprecated. It
 follows `2026.06` for existing installations and will stop moving with a
 later release; a tag that no longer moves may be removed later. Use `2026.06`
 or `2026.06.3` instead, in Kubernetes chart 0.3.0 or later.
+
+`gromox-keycloak` has the tags of the table except `2026.11`: it was never
+published under that tag and does not get it. An installation that still
+sets `GROMMUNIO_TAG=2026.11` has to change to `2026.06` or to another tag of
+the table before it switches the Compose profile `keycloak` on; otherwise
+Docker Compose asks for `gromox-keycloak:2026.11`, which does not exist.
+
+`gromox-keycloak` is built after the three other images, with the same build
+id. It is an optional image: when its build fails, the three others are
+published all the same, so a build can lack it (see
+[Docker Compose](#docker-compose) for how to check a build).
 
 To see which build a moving tag points at, read the label
 `org.opencontainers.image.version` of the image:
@@ -125,15 +138,30 @@ and set `global.imageRegistry` (Docker Compose: `GROMMUNIO_REGISTRY`).
 
 ## Docker Compose
 
-`docker-compose.yml` builds the three images locally.
+`docker-compose.yml` builds the three images locally, and with the Compose
+profile `keycloak` the image `gromox-keycloak` as well.
 `docker-compose.registry.yml` replaces the builds by the published images and
-takes the five database services from `community/mariadb` instead of
-`mariadb:11` of Docker Hub. Name both files in `.env` (git-ignored) in the
-directory of `docker-compose.yml`, followed by `docker-compose.override.yml`:
+takes the database services (five, with the profile six) from
+`community/mariadb` instead of `mariadb:11` of Docker Hub. Name both files in
+`.env` (git-ignored) in the directory of `docker-compose.yml`, followed by
+`docker-compose.override.yml`:
 
 ```
 COMPOSE_FILE=docker-compose.yml:docker-compose.registry.yml:docker-compose.override.yml
 ```
+
+The bundled Keycloak (see
+[Single sign-on with the bundled Keycloak](../README.md#single-sign-on-with-the-bundled-keycloak)
+in the README) is switched on with a second line in `.env`:
+
+```
+COMPOSE_PROFILES=keycloak
+```
+
+With it Docker Compose also uses `<edition>/gromox-keycloak` with the tag in
+`GROMMUNIO_TAG`, and `community/mariadb` for the service `keycloak-db`.
+Without the line the two services are not part of the deployment, and their
+images are not pulled.
 
 Once `COMPOSE_FILE` is set, Docker Compose reads exactly the files named
 there: an override file that is not listed is ignored without a message, and
@@ -154,7 +182,7 @@ newer, the same as `docker-compose.yml`.
 |---|---|---|
 | `GROMMUNIO_REGISTRY` | `container.grommunio.com` | registry to pull from, for example your own copy with the same paths (`<edition>/gromox-<component>`, `community/mariadb`) |
 | `GROMMUNIO_EDITION` | `community` | `supported` after `docker login container.grommunio.com` |
-| `GROMMUNIO_TAG` | `2026.06` | tag of `gromox-core`, `gromox-archive` and `gromox-office`, see [Tags](#tags) |
+| `GROMMUNIO_TAG` | `2026.06` | tag of `gromox-core`, `gromox-archive` and `gromox-office`, and with the profile `keycloak` of `gromox-keycloak`: one tag for all of them, see [Tags](#tags) |
 | `GROMMUNIO_MARIADB_TAG` | `11.8` | tag of `community/mariadb`: `11.8` or `11.8-<build>` |
 
 Write `GROMMUNIO_TAG=2026.06` into `.env` to stay on this line when the
@@ -187,8 +215,11 @@ done
 
 The loop prints one line per image, or an error for an image that the build
 does not have. A build can lack an image, for example the MariaDB image: use
-the previous build then. With the supported edition the three gromox images
-are under `supported/` instead of `community/`
+the previous build then. With the bundled Keycloak, add
+`community/gromox-keycloak:2026.06.3` to the list of the loop: `GROMMUNIO_TAG`
+is the tag of that image as well, and a build can lack it. Use a build that
+has every image you use. With the supported edition the gromox images are
+under `supported/` instead of `community/`
 (`skopeo login container.grommunio.com` first).
 
 An existing installation keeps its data when it changes from local builds to
@@ -206,7 +237,8 @@ aborts when a tracked file that it would update has local changes.
 
 `tools/publish-images.sh` builds images for one channel and pushes them to a
 registry of your choice. Its components are the three gromox images `core`,
-`archive` and `office` (the default) and `mariadb`:
+`archive` and `office` (the default), `mariadb` and `keycloak` (the image
+`gromox-keycloak`); the last two are built only when they are named:
 
 ```bash
 COSIGN_KEY=my-cosign.key COSIGN_PASSWORD=... \
@@ -229,9 +261,25 @@ images (`-t <tag>` names the tags by hand instead). `mariadb` is tagged
 `<series>-<build>` and `<series>` (`11.8`), read from the MariaDB server in
 the image; the components of one run carry the same build id.
 
-`--alias <tag>=<line>` names a further tag of the three gromox images that is
-moved together with the line tag, for example `--alias 2026.11=2026.06`. The
-option may be given more than once; without it no such tag is set.
+When one component of a run does not build, nothing of that run is pushed.
+Build `keycloak` in a run of its own where the optional image must not hold
+back the others, and give both runs the same build id (`-b`), so that the
+images belong to one build:
+
+```bash
+export COSIGN_KEY=my-cosign.key COSIGN_PASSWORD=...
+build=$(date -u +%Y%m%d%H%M)
+tools/publish-images.sh -r registry.example.com -c community -b "$build" core archive office mariadb
+tools/publish-images.sh -r registry.example.com -c community -b "$build" keycloak
+```
+
+`--alias <tag>=<line>` names a further tag that is moved together with the
+line tag, for example `--alias 2026.11=2026.06`. Every image of the run that
+carries a grommunio release gets it (`core`, `archive`, `office` and
+`keycloak`, not `mariadb`). To keep a tag for the images that were published
+under it, give the option in the run that builds them and leave it out of
+the run that builds `keycloak`. The option may be given more than once;
+without it no such tag is set.
 
 The script needs docker with BuildKit and the `timeout` command; for pushing
 also docker buildx 0.15 or newer, cosign (unless `--no-sign`) and, with `-s`,

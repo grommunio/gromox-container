@@ -15,6 +15,12 @@ Everything that `var.env` configures in docker-compose is configured through
 switch them into Kubernetes mode (see `docs/kubernetes.md` in the image
 repository).
 
+One part of the docker-compose deployment is not in the chart: the Keycloak
+server that it can run for single sign-on to grommunio Web
+(`ENABLE_KEYCLOAK=bundled`, the image `gromox-keycloak`). `features.keycloak`
+connects grommunio Web to a Keycloak server that you operate yourself (see
+[Limitations](#limitations)).
+
 ## Requirements
 
 * Kubernetes >= 1.28, Helm >= 3.12
@@ -316,3 +322,14 @@ All options are documented in `values.yaml`. Examples in `examples/`:
 * No PROXY protocol, no TLS to the database, no IPv6-only clusters in this
   version. On an IPv4-only cluster the pods still need IPv6 enabled (see
   Requirements); `network.ipv6: false` does not change that.
+* No bundled Keycloak. `features.keycloak.enabled: true` signs grommunio Web
+  in through a Keycloak server that you operate (`features.keycloak.url`,
+  `realm` and `clientId`, and the key `KEYCLOAK_CLIENT_SECRET` of the chart
+  Secret). It stands for `ENABLE_KEYCLOAK=true` of the docker-compose
+  deployment; the value `bundled` and the Keycloak container that belongs to
+  it exist for docker-compose only. A docker-compose installation that uses
+  the bundled Keycloak cannot take it along as it is, see
+  `docs/MIGRATION-FROM-COMPOSE.md`. What the sign-in changes and what the
+  realm has to provide is described in the README of the image repository,
+  "Single sign-on with a Keycloak server operated elsewhere", and in
+  `docs/SECURITY.md`.
