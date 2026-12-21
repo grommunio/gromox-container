@@ -23,6 +23,7 @@ if [ "${HAS_META:-0}" = "0" ]; then
   cat /usr/share/grommunio-archive/db-mysql.sql | mysql_archive "${ARCHIVE_MYSQL_DB}" >>"${LOGFILE}" 2>&1 \
     || log "WARNING: importing the archive schema failed, see ${LOGFILE}"
 else
+  # schema changes of a newer package: see schema-upgrade.sh
   log "Archive database already populated"
 fi
 

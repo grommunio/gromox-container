@@ -5,11 +5,12 @@ description: >-
   antispam, optional chat, Files, Office and mail archive) on Kubernetes,
   built from the gromox-container images.
 type: application
-# Chart version: bump MINOR for new images/appVersion, MAJOR for breaking values changes.
-version: 0.2.0
-# Image tag used when image.<component>.tag is empty. Must exist for all three
-# images (gromox-core, gromox-archive, gromox-office) in the configured registry.
-appVersion: "2026.11"
+# Chart version: bump MINOR for a new grommunio release (appVersion) or new
+# values, MAJOR for breaking values changes; a new image build needs none.
+version: 0.3.0
+# grommunio release of the images, used as their tag when image.<component>.tag
+# is empty: publish the three images first (tools/publish-chart.sh checks it).
+appVersion: "2026.06.3"
 kubeVersion: ">=1.28.0-0"
 home: https://grommunio.com/
 icon: https://grommunio.com/wp-content/uploads/2021/09/grommunio_logo_light.svg
@@ -32,10 +33,10 @@ annotations:
   artifacthub.io/license: AGPL-3.0-or-later
   artifacthub.io/images: |
     - name: gromox-core
-      image: container.grommunio.com/community/gromox-core:2026.11
+      image: container.grommunio.com/community/gromox-core:2026.06.3
     - name: gromox-archive
-      image: container.grommunio.com/community/gromox-archive:2026.11
+      image: container.grommunio.com/community/gromox-archive:2026.06.3
     - name: gromox-office
-      image: container.grommunio.com/community/gromox-office:2026.11
+      image: container.grommunio.com/community/gromox-office:2026.06.3
     - name: mariadb
       image: container.grommunio.com/community/mariadb:11.8

@@ -19,6 +19,9 @@ export ENABLE_FILES="${ENABLE_FILES:-false}"
 export ENABLE_OFFICE="${ENABLE_OFFICE:-false}"
 export ENABLE_ARCHIVE="${ENABLE_ARCHIVE:-false}"
 export ENABLE_KEYCLOAK="${ENABLE_KEYCLOAK:-false}"
+# Other KEYCLOAK_* defaults: common/keycloak-settings.sh. No value of these
+# variables stops the start: mail does not depend on the sign-in.
+export KEYCLOAK_GROMOX_MYSQL_USER="${KEYCLOAK_GROMOX_MYSQL_USER:-grokeycloak_ro}"
 export OFFICE_HOST="${OFFICE_HOST:-gromox-office}"
 export ARCHIVE_HOST="${ARCHIVE_HOST:-gromox-archive}"
 export SSL_INSTALL_TYPE="${SSL_INSTALL_TYPE:-0}"
@@ -49,9 +52,15 @@ if [ "${ENABLE_CHAT}" = "true" ] && { [ -z "${CHAT_MYSQL_PASS:-}" ] || [ -z "${C
   exit 1
 fi
 # The shipped defaults are public knowledge: say so loudly on every start.
-for v in ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS MYSQL_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS; do
+# "admin" is the ADMIN_PASS default of older var.env files. Without the
+# bundled Keycloak neither its database nor its account exists.
+KEYCLOAK_PASS_VARS=""
+if [ "${ENABLE_KEYCLOAK}" = "bundled" ]; then
+  KEYCLOAK_PASS_VARS="KEYCLOAK_MYSQL_PASS KEYCLOAK_GROMOX_MYSQL_PASS"
+fi
+for v in ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS MYSQL_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS ${KEYCLOAK_PASS_VARS}; do
   case "${!v:-}" in
-    admin|grommunio|sfaedre3r32re23|Lu3s3WmFxXghtLwJnuqN)
+    'Grommunio123!'|admin|grommunio|sfaedre3r32re23|Lu3s3WmFxXghtLwJnuqN)
       echo "WARNING: ${v} still has the default value from var.env - change it in var.local.env before exposing this host" >&2 ;;
   esac
 done
@@ -103,6 +112,10 @@ if [ "${FORCE_RECONFIG:-false}" = "true" ]; then
   echo "FORCE_RECONFIG=true: re-running one-time initialisation"
   rm -f "${MARKER_DIR}/entry_done"
 fi
+# older var.env files shipped CLEAR_DBS="true"
+if [ "${CLEAR_DBS}" = "true" ] && [ -f "${MARKER_DIR}/db_done" ]; then
+  echo "WARNING: CLEAR_DBS=true is set. It has no effect now, but would DROP the core database if /etc/gromox were ever started empty. Remove it (var.local.env, variables_data/var.env; Helm: maintenance.clearDbs)." >&2
+fi
 
 # ── Wait for database to be reachable ─────────────────────────────
 wait_for_db "${MYSQL_HOST}" "${MYSQL_USER}" "${MYSQL_PASS}" || exit 1
@@ -129,7 +142,7 @@ enable_program cert-watch "${CERT_WATCH}"
 
 # Secrets are only needed by the scripts above; do not hand them to every
 # supervised process (they would be visible in /proc/*/environ).
-unset MYSQL_PASS MYSQL_ROOT_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS \
-      ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS ARCHIVE_ADMIN_PASS ARCHIVE_AUDIT_PASS KEYCLOAK_CLIENT_SECRET SSL_PASS OFFICE_JWT_SECRET
+# shellcheck disable=SC2086
+unset ${SECRET_VARS}
 
 exec /usr/local/bin/supervisord -n -c /etc/supervisord.conf

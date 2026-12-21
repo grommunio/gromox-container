@@ -5,15 +5,21 @@ Deploys [grommunio](https://grommunio.com/) on Kubernetes from the
 
 | Pod | Image | Contents |
 |---|---|---|
-| `<release>-core-0` | `gromox-core` | nginx, postfix, gromox (MAPI/HTTP, IMAP, POP3, delivery, midb, zcore, event), admin API/UI, webmail, EAS, CalDAV/CardDAV, rspamd, redis, saslauthd, cron, optional chat |
+| `<release>-core-0` | `gromox-core` | nginx, postfix, gromox (MAPI/HTTP, Information Store, IMAP, POP3, delivery, midb, zcore, event), admin API/UI, webmail, EAS, CalDAV/CardDAV, rspamd, redis, saslauthd, cron, optional chat |
 | `<release>-archive-0` | `gromox-archive` | mail archive (piler), sphinx full-text search, web UI |
 | `<release>-office-0` | `gromox-office` | grommunio Files (Nextcloud) and Office (document server), rabbitmq, redis |
-| `<release>-mariadb-0` | `library/mariadb` | one bundled MariaDB holding the five databases (optional: external database) |
+| `<release>-mariadb-0` | `community/mariadb` | one bundled MariaDB holding the five databases (optional: external database) |
 
 Everything that `var.env` configures in docker-compose is configured through
 `values.yaml`. The images are the same; a handful of environment variables
 switch them into Kubernetes mode (see `docs/kubernetes.md` in the image
 repository).
+
+One part of the docker-compose deployment is not in the chart: the Keycloak
+server that it can run for single sign-on to grommunio Web
+(`ENABLE_KEYCLOAK=bundled`, the image `gromox-keycloak`). `features.keycloak`
+connects grommunio Web to a Keycloak server that you operate yourself (see
+[Limitations](#limitations)).
 
 ## Requirements
 
@@ -24,6 +30,10 @@ repository).
   `externalIPs`
 * resources: about 2 CPU / 7 GiB requests with all features on
   (see `core.resources`, `office.resources`, `archive.resources`, `mariadb.resources`)
+* IPv6 enabled inside the pods: `::1` on `lo` and at least a link-local
+  address on the pod's network interface (neither IPv6 routing nor a
+  dual-stack cluster is needed). The gromox processes reach each other on
+  `[::1]`; `helm test` checks this
 * optional: cert-manager for publicly trusted certificates, an Ingress controller for HTTP(S)
 
 ## Quick start
@@ -75,14 +85,25 @@ All images come from `container.grommunio.com`:
 |---|---|---|
 | `community/gromox-{core,archive,office}` | public, no login | built from the community packages |
 | `supported/gromox-{core,archive,office}` | subscription customers | built from the supported packages |
-| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates, rebuilt daily |
+| `community/mariadb` | public | official `docker.io/library/mariadb:11.8` with current security updates and without its package manager, rebuilt daily |
 | `community/charts/grommunio` | public | this chart (OCI) |
 
-Tags: `<appVersion>` (for example `2026.11`) moves to the newest build of
-that release; `<appVersion>-<YYYYMMDDhhmm>` names one build. The registry
-keeps the last 14 builds of each image. Pin a digest
-(`image.<component>.digest`) for reproducible deployments, and keep a copy in
-your own registry if you need a build for longer.
+Tags: `<appVersion>` is the grommunio release the images are built from (for
+example `2026.06.3`) and moves to the newest build of that release;
+`<appVersion>-<YYYYMMDDhhmm>` names one build. The images are rebuilt daily
+with the current packages and operating system updates. The registry removes
+old builds after a while. When the next grommunio release is published, the
+tag of the previous release gets no more rebuilds and may be removed later.
+
+The image tag of a chart version is the release tag of its `appVersion`: it
+stops receiving builds with the next grommunio release, and a new chart
+version with the new `appVersion` follows (`docs/UPGRADING.md`).
+
+A running release does not follow the moving tag by itself. Set
+`global.imageBuild` to the build you want to run and change it to update
+(`docs/UPGRADING.md`, "Updating the images"), or pin single images with
+`image.<component>.digest`. Copy the images into your own registry if you
+need a build for longer than the registry keeps it.
 
 Supported edition, with your grommunio subscription credentials:
 
@@ -95,11 +116,13 @@ global:
 ```
 
 The chart then creates the pull Secret `<release>-registry` and uses it in
-every pod. To keep the password out of the values, create the Secret yourself
-and reference it instead:
+every pod; the pod of the `db-sync` hook gets a copy that exists while the
+hook runs. To keep the password out of the values, create the Secret yourself
+under another name and reference it instead (helm removes
+`<release>-registry` when `imageCredentials` is no longer set):
 
 ```bash
-kubectl -n grommunio create secret docker-registry grommunio-registry \
+kubectl -n grommunio create secret docker-registry grommunio-pull \
   --docker-server=container.grommunio.com \
   --docker-username='<subscription user>' --docker-password='<secret>'
 ```
@@ -107,14 +130,14 @@ kubectl -n grommunio create secret docker-registry grommunio-registry \
 ```yaml
 global:
   edition: supported
-  imagePullSecrets: [grommunio-registry]
+  imagePullSecrets: [grommunio-pull]
 ```
 
 All images and the chart are signed with cosign; verify them with the
 public key `cosign.pub` of the gromox-container repository:
 
 ```bash
-cosign verify --key cosign.pub container.grommunio.com/community/gromox-core:2026.11
+cosign verify --key cosign.pub container.grommunio.com/community/gromox-core:2026.06.3
 ```
 
 Switching an existing installation between editions is a normal
@@ -261,9 +284,11 @@ core, and MariaDB only from the release's pods.
 
 ## Operations
 
-* **Upgrade**: `helm upgrade grommunio ... --wait`. Each StatefulSet replaces
-  its single pod (a few minutes of downtime); schema upgrades are applied by
-  the applications. See `docs/UPGRADING.md`.
+* **Upgrade**: `helm upgrade grommunio ... --wait` with a new chart version,
+  a new `global.imageBuild`, or both. Each StatefulSet whose pod template
+  changed replaces its single pod (a few minutes of downtime); schema upgrades
+  are applied by the applications. An upgrade that changes nothing restarts
+  nothing. See `docs/UPGRADING.md`.
 * **Backups**: `backup.enabled: true` dumps the databases to a PVC on a
   schedule (and once after every install/upgrade); volume snapshots or Velero
   for the data volumes. See `docs/BACKUP.md`.
@@ -291,5 +316,20 @@ All options are documented in `values.yaml`. Examples in `examples/`:
   restart or node drain means minutes of downtime; active/passive failover
   relies on the storage (RWO network volume) and node shutdown handling.
 * The application containers run as root with a reduced capability set
-  (Pod Security "baseline"); MariaDB and the helper Jobs are "restricted".
-* No PROXY protocol, no TLS to the database, no IPv6-only clusters in this version.
+  (Pod Security "baseline"), and the core pod sets the sysctl
+  `net.ipv4.ip_unprivileged_port_start` (`docs/SECURITY.md`); MariaDB and
+  the helper Jobs are "restricted".
+* No PROXY protocol, no TLS to the database, no IPv6-only clusters in this
+  version. On an IPv4-only cluster the pods still need IPv6 enabled (see
+  Requirements); `network.ipv6: false` does not change that.
+* No bundled Keycloak. `features.keycloak.enabled: true` signs grommunio Web
+  in through a Keycloak server that you operate (`features.keycloak.url`,
+  `realm` and `clientId`, and the key `KEYCLOAK_CLIENT_SECRET` of the chart
+  Secret). It stands for `ENABLE_KEYCLOAK=true` of the docker-compose
+  deployment; the value `bundled` and the Keycloak container that belongs to
+  it exist for docker-compose only. A docker-compose installation that uses
+  the bundled Keycloak cannot take it along as it is, see
+  `docs/MIGRATION-FROM-COMPOSE.md`. What the sign-in changes and what the
+  realm has to provide is described in the README of the image repository,
+  "Single sign-on with a Keycloak server operated elsewhere", and in
+  `docs/SECURITY.md`.

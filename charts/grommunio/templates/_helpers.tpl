@@ -47,10 +47,23 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s.%s.svc.%s" .name .root.Release.Namespace .root.Values.global.clusterDomain -}}
 {{- end -}}
 
-{{/* Image tag for a component: image.<c>.tag or appVersion */}}
+{{/*
+Image tag for a component. image.<c>.tag is used as it is. When it is empty the
+chart supplies the release tag (appVersion; MariaDB: 11.8) and appends
+"-<global.imageBuild>" when a build is pinned.
+*/}}
 {{- define "grommunio.imageTag" -}}
 {{- $img := index .root.Values.image .component -}}
-{{- default .root.Chart.AppVersion $img.tag -}}
+{{- if $img.tag -}}
+{{- $img.tag -}}
+{{- else -}}
+{{- $tag := ternary "11.8" .root.Chart.AppVersion (eq .component "mariadb") -}}
+{{- with .root.Values.global.imageBuild -}}
+{{- /* a build id given without quotes arrives as a number */ -}}
+{{- $tag = printf "%s-%s" $tag (ternary . (printf "%d" (int64 .)) (kindIs "string" .)) -}}
+{{- end -}}
+{{- $tag -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Image reference: include "grommunio.image" (dict "root" . "component" "core") */}}
@@ -76,6 +89,22 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* .dockerconfigjson of the chart-managed registry Secret, base64 encoded */}}
+{{- define "grommunio.registryDockerConfig" -}}
+{{- with .Values.global.imageCredentials -}}
+{{- $auth := dict "username" .username "password" .password "auth" (printf "%s:%s" .username .password | b64enc) -}}
+{{- if .email }}{{- $_ := set $auth "email" .email }}{{- end -}}
+{{- dict "auths" (dict $.Values.global.imageRegistry $auth) | toJson | b64enc -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Name of the copy of the registry Secret for the db-sync hook ("" when not created) */}}
+{{- define "grommunio.hookRegistrySecretName" -}}
+{{- if .Values.global.imageCredentials.username -}}
+{{- printf "%s-db-sync-registry" (include "grommunio.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* imagePullSecrets entries from global.imagePullSecrets (strings or {name: ...}) */}}
 {{- define "grommunio.userPullSecrets" -}}
 {{- $list := list -}}
@@ -98,12 +127,18 @@ imagePullSecrets:
 {{- end -}}
 
 {{/*
-imagePullSecrets for pre-install hooks: the chart-managed registry Secret is a
-regular release object and does not exist yet when pre-install hooks run, so
-hooks only use global.imagePullSecrets (they run the public MariaDB image).
+imagePullSecrets for the db-sync hook (global list + a copy of the
+chart-managed Secret). The chart-managed registry Secret is a regular release
+object: it does not exist yet when a pre-install hook runs, and a pre-upgrade
+hook finds it with the credentials of the previous revision. The hook
+therefore gets a copy of its own (templates/job-db-sync.yaml).
 */}}
 {{- define "grommunio.hookImagePullSecrets" -}}
-{{- with include "grommunio.userPullSecrets" . | fromJsonArray -}}
+{{- $list := include "grommunio.userPullSecrets" . | fromJsonArray -}}
+{{- with include "grommunio.hookRegistrySecretName" . -}}
+{{- $list = append $list (dict "name" .) -}}
+{{- end -}}
+{{- with $list -}}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end -}}
@@ -379,9 +414,13 @@ hostAliases:
 {{- end }}
 {{- end -}}
 
-{{/* Checksum annotations shared by the three app pods */}}
+{{/*
+Checksum annotations shared by the three app pods. checksum/env covers the
+data of the ConfigMap only: its labels carry the chart version and the image
+tag of core, which must not restart the archive and office pods.
+*/}}
 {{- define "grommunio.checksumAnnotations" -}}
-checksum/env: {{ include (print .Template.BasePath "/configmap-env.yaml") . | sha256sum }}
+checksum/env: {{ (include (print .Template.BasePath "/configmap-env.yaml") . | fromYaml).data | toJson | sha256sum }}
 {{- if not .Values.secrets.existingSecret }}
 checksum/secrets: {{ include "grommunio.secrets" . | sha256sum }}
 {{- else if .Values.secrets.existingSecretVersion }}

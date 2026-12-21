@@ -1,5 +1,5 @@
 {{- $fullname := include "grommunio.fullname" . -}}
-grommunio {{ .Chart.AppVersion }} (chart {{ .Chart.Version }}) is being deployed to namespace {{ .Release.Namespace }}.
+grommunio {{ include "grommunio.imageTag" (dict "root" . "component" "core") }} (chart {{ .Chart.Version }}) is being deployed to namespace {{ .Release.Namespace }}.
 
 FQDN:   {{ .Values.grommunio.fqdn }}
 Domain: {{ .Values.grommunio.domain }}
@@ -75,9 +75,53 @@ installation, Files installation). Follow it with:
 Persistent volumes keep the retention policy "Retain": `helm uninstall` leaves
 data, Secrets and PVCs in place. See the chart README for upgrades, backups,
 migration from docker-compose and the security model.
+{{- if .Values.tests.enabled }}
+
+When the pods are Ready, check the deployment:
+
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+Among other things it checks that the pods have IPv6 enabled, which gromox
+needs (chart README, "Requirements").
+{{- end }}
+{{- if not (or .Values.global.imageBuild .Values.image.core.tag .Values.image.core.digest) }}
+
+The images follow the release tag {{ .Chart.AppVersion }}, which moves to every new
+build of that release. `helm upgrade` alone does not bring a newer build into
+a running release: set global.imageBuild to the build to run
+(docs/UPGRADING.md, "Updating the images").
+{{- end }}
+{{- if .Values.global.imageBuild }}
+{{- /* images this release runs that have a tag or digest of their own */}}
+{{- $used := list "core" }}
+{{- if .Values.features.archive.enabled }}{{ $used = append $used "archive" }}{{ end }}
+{{- if include "grommunio.officePodEnabled" . }}{{ $used = append $used "office" }}{{ end }}
+{{- if or .Values.mariadb.enabled .Values.backup.enabled (and .Values.dbSync.enabled .Values.externalDatabase.manage) }}{{ $used = append $used "mariadb" }}{{ end }}
+{{- $own := list }}
+{{- range $c := $used }}
+{{- $img := index $.Values.image $c }}
+{{- if or $img.tag $img.digest }}
+{{- $own = append $own (printf "image.%s.%s -> %s" $c (ternary "digest" "tag" (not (empty $img.digest))) (include "grommunio.image" (dict "root" $ "component" $c))) }}
+{{- end }}
+{{- end }}
+{{- with $own }}
+
+global.imageBuild does not apply to an image that has a tag or digest of its
+own. In this release these images do not follow it:
+{{- range . }}
+  {{ . }}
+{{- end }}
+If that is not intended, remove the tag or digest from your values.
+{{- if and (has "mariadb" $used) (eq (toString $.Values.image.mariadb.tag) "11.8") (not $.Values.image.mariadb.digest) }}
+image.mariadb.tag "11.8" was the default of chart 0.2.0. `helm upgrade
+--reuse-values` and values files written from that chart keep it
+(docs/UPGRADING.md, "Breaking changes").
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if .Values.maintenance.clearDbs }}
 
-WARNING: maintenance.clearDbs=true: the core database will be DROPPED on the next core pod start. Unset it after this upgrade.
+WARNING: maintenance.clearDbs=true: the core database is DROPPED when the core pod starts with an empty config volume; it has no effect on an initialised deployment. Unset it.
 {{- end }}
 {{- if .Values.maintenance.forceReconfig }}
 

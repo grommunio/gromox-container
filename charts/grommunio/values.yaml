@@ -24,11 +24,11 @@ global:
   # community | supported: selects <imageRegistry>/<edition>/gromox-* for the
   # core, archive and office images (image.<c>.repository "" = default path).
   edition: community
-  # Pull credentials for imageRegistry (supported edition). With username set
-  # the chart creates a kubernetes.io/dockerconfigjson Secret
-  # "<release>-registry" and uses it in every pod. Alternatively create the
-  # Secret yourself (kubectl create secret docker-registry ...) and list it in
-  # imagePullSecrets.
+  # Pins one build of all four images ("202612190110"); "" = moving release tags
+  imageBuild: ""
+  # Pull credentials for imageRegistry (supported edition): with username set
+  # the chart creates the Secret "<release>-registry" for all pods; or list
+  # yours in imagePullSecrets
   imageCredentials:
     username: ""          # grommunio subscription user name
     password: ""
@@ -37,9 +37,8 @@ global:
   #  - name: regcred
 
 image:
-  # tag "" means .Chart.AppVersion. Use digest to pin ("sha256:...").
-  # registry "" means global.imageRegistry. Every image also carries a
-  # build tag "<appVersion>-<YYYYMMDDhhmm>".
+  # tag "" = .Chart.AppVersion (mariadb 11.8) and "-<global.imageBuild>" if set;
+  # digest ("sha256:...") overrides the tag; registry "" = global.imageRegistry
   core:
     registry: ""
     repository: ""   # "" = <global.edition>/gromox-core
@@ -62,7 +61,7 @@ image:
     registry: ""
     # docker.io/library/mariadb + current security updates, rebuilt daily (public)
     repository: community/mariadb
-    tag: "11.8"
+    tag: ""          # "" = 11.8; set it when repository names another MariaDB image
     digest: ""
     pullPolicy: IfNotPresent
 
@@ -74,6 +73,8 @@ grommunio:
   timezone: Europe/Vienna
   # Outbound SMTP relay ("[host]:port"), empty = direct delivery.
   relayhost: ""
+  # Largest message postfix accepts, in bytes (0 = unlimited).
+  messageSizeLimit: 37748736
   # Cron schedule of the webmail full-text indexer; "" disables it.
   indexSchedule: "*/15 * * * *"
   # X.500 organisation id. Empty = generated on first start and persisted in the config volume.
@@ -127,6 +128,7 @@ secrets:
   # the containers read the passwords only at start.
   existingSecretVersion: ""
   autoGenerate: true
+  # ADMIN_PASS needs at least 6 characters; existingSecret is not checked.
   values: {}
   #  ADMIN_PASS: "change-me"
 
@@ -293,7 +295,8 @@ network:
   postfixMynetworks: ""
   # Override the DNS server nginx uses; "" = from /etc/resolv.conf (CoreDNS).
   nginxResolver: ""
-  # false sets postfix inet_protocols=ipv4 (avoids AAAA lookups on IPv4-only clusters).
+  # false sets postfix inet_protocols=ipv4 (avoids AAAA lookups on IPv4-only
+  # clusters). Postfix only: the pods still need IPv6 enabled (README).
   ipv6: true
 
 networkPolicy:
@@ -384,7 +387,8 @@ core:
   podLabels: {}
   extraVolumes: []
   extraVolumeMounts: []
-  # Additional environment for this container only
+  # Additional environment for this container only, for example
+  #  - { name: ISTORE_STANDALONE, value: "1" }   # one process for all mailboxes
   extraEnv: []
 
 archive:
@@ -435,6 +439,8 @@ office:
 # supervisord as root (the services drop privileges themselves), with all
 # capabilities dropped except the ones needed to do so. Pod Security
 # Admission level: baseline.
+# The core pod also sets the sysctl net.ipv4.ip_unprivileged_port_start=0;
+# with NET_BIND_SERVICE in capabilities.add the chart leaves it out.
 podSecurity:
   # false = run the pod in a user namespace (Kubernetes >=1.33 beta on by default;
   # needs a runtime/CSI with idmapped mounts)
@@ -468,7 +474,8 @@ dbSync:
 maintenance:
   # Re-run the one-time initialisation of core (certificate check, admin password reset)
   forceReconfig: false
-  # DANGER: drops and recreates the core database on the next start (needs the root secret)
+  # DANGER: drops and recreates the core database if the config volume is empty
+  # (needs the root secret)
   clearDbs: false
   # Let the archive create a new encryption key although the DB references mails
   archiveNewKey: false

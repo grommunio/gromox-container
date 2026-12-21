@@ -1,0 +1,37 @@
+# Run the images published on container.grommunio.com instead of building them
+# locally. Used in addition to docker-compose.yml (docs/REGISTRY.md); in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.registry.yml:docker-compose.override.yml
+# Settings (.env or the environment) with their defaults:
+#   GROMMUNIO_REGISTRY=container.grommunio.com
+#   GROMMUNIO_EDITION=community    or supported (needs "docker login")
+#   GROMMUNIO_TAG=2026.06          or 2026.06.3, or 2026.06.3-<YYYYMMDDhhmm>
+#   GROMMUNIO_MARIADB_TAG=11.8     or 11.8-<YYYYMMDDhhmm>
+
+x-mariadb-image: &mariadb-image ${GROMMUNIO_REGISTRY:-container.grommunio.com}/community/mariadb:${GROMMUNIO_MARIADB_TAG:-11.8}
+
+services:
+  gromox-db:
+    image: *mariadb-image
+  chat-db:
+    image: *mariadb-image
+  files-db:
+    image: *mariadb-image
+  office-db:
+    image: *mariadb-image
+  archive-db:
+    image: *mariadb-image
+  keycloak-db:
+    image: *mariadb-image
+
+  gromox-core:
+    image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-core:${GROMMUNIO_TAG:-2026.06}
+    build: !reset null
+  gromox-archive:
+    image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-archive:${GROMMUNIO_TAG:-2026.06}
+    build: !reset null
+  gromox-office:
+    image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-office:${GROMMUNIO_TAG:-2026.06}
+    build: !reset null
+  gromox-keycloak:
+    image: ${GROMMUNIO_REGISTRY:-container.grommunio.com}/${GROMMUNIO_EDITION:-community}/gromox-keycloak:${GROMMUNIO_TAG:-2026.06}
+    build: !reset null

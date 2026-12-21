@@ -8,7 +8,7 @@
 | Secrets `grommunio-secrets`, `grommunio-mariadb`, `grommunio-ca`, `grommunio-tls` (release name `grommunio`) | Kubernetes | passwords stored in the databases, admin password, Files/Office JWT secret, CA and certificate |
 | `config-<release>-core-0` | PVC | admin API JWT signing key, X500 organisation id, license |
 | `data-<release>-core-0` | PVC | mailboxes (sqlite + attachments) |
-| `state-<release>-core-0` | PVC | DAV sync state, webmail search index, chat uploads, rspamd statistics, postfix queue |
+| `state-<release>-core-0` | PVC | cache database of the DAV address list, webmail search index, chat uploads, rspamd statistics, postfix queue |
 | `data-<release>-archive-0` | PVC | archive store and index |
 | `files-<release>-office-0` | PVC | Files user data and configuration |
 | `data-<release>-mariadb-0` or logical dumps | PVC / backup PVC | the five databases |

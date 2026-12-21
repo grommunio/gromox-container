@@ -10,6 +10,9 @@ networks:
           gateway: 172.28.0.1
         - subnet: "fd00:1::/64"
           gateway: "fd00:1::1"
+  # for the bundled Keycloak and its database only (profile "keycloak")
+  keycloak-db:
+    internal: true
 
 volumes:
   gromox_services:
@@ -19,6 +22,7 @@ volumes:
   files_mysql_data:
   office_mysql_data:
   archive_mysql_data:
+  keycloak_mysql_data:
   grommunio_admin_api:
   grommunio_admin_license:
   grommunio_admin_config:
@@ -271,3 +275,75 @@ services:
         condition: service_healthy
       gromox-core:
         condition: service_started
+
+  # ── Optional: Keycloak for the sign-in to grommunio Web ────────────
+  # profile "keycloak" (COMPOSE_PROFILES=keycloak), for ENABLE_KEYCLOAK=bundled
+
+  keycloak-db:
+    <<: *mariadb
+    container_name: keycloak-db
+    profiles:
+      - keycloak
+    environment:
+      MARIADB_ROOT_PASSWORD: Lu3s3WmFxXghtLwJnuqN
+      MARIADB_DATABASE: grokeycloak
+      MARIADB_USER: grokeycloak
+      MARIADB_PASSWORD: grommunio
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - keycloak_mysql_data:/var/lib/mysql
+    networks:
+      keycloak-db:
+        aliases:
+          - keycloak-db
+    oom_score_adj: 300
+
+  # No port is published: gromox-core publishes what a sign-in needs below
+  # https://FQDN/auth/. Starts as root with three capabilities: the entrypoint
+  # writes its configuration before it changes to the user of Keycloak.
+  gromox-keycloak:
+    build:
+      context: ./
+      dockerfile: ./gromox-keycloak/Dockerfile
+    container_name: gromox-keycloak
+    profiles:
+      - keycloak
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run/gromox-keycloak:noexec,nosuid,nodev
+      - /opt/grommunio-keycloak/data:noexec,nosuid,nodev,uid=495,gid=490,mode=0750
+      - /tmp:noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      grommunio:
+        aliases:
+          - gromox-keycloak
+      keycloak-db:
+    env_file: *grommunio-env
+    healthcheck:
+      test: ["CMD", "/home/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+    # Keycloak completes the schema creation of the first start before it stops
+    stop_grace_period: 180s
+    oom_score_adj: 500
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+      gromox-db:
+        condition: service_healthy

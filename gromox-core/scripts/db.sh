@@ -39,5 +39,5 @@ EOF
 		gromox-dbop -C >>"${LOGFILE}" 2>&1
 	fi
 else
-	echo 'Gromox DB is populated, keeping it (schema upgrades are applied by gromox-http via schema_upgrade=host)' >>"${LOGFILE}"
+	echo 'Gromox DB is populated, keeping it (schema upgrades are applied by gromox-istore, or gromox-http with ISTORE_STANDALONE=0, via schema_upgrade=host)' >>"${LOGFILE}"
 fi

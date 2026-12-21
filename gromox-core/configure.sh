@@ -6,17 +6,74 @@
 #
 # Everything here is derived from the environment (var.env) and from state
 # on persistent volumes (certificates, X500 id). Nothing in this script
-# creates or drops databases or sets passwords of existing accounts - that
+# creates or drops databases or sets passwords (kc_account excepted) - that
 # is the job of the one-time entrypoint.sh. Keeping it idempotent is what
 # makes a recreated container (image update, "docker compose up" after a
 # var.env change) come up fully configured.
 
 . /home/common/helpers
 . /home/common/ssl_setup
+. /home/common/keycloak-settings.sh
 
 log() { logmsg "configure: $*"; }
 
+# true when the certificate is from the built-in CA and does not name FQDN
+builtin_cert_other_name() {
+  local issuer casubj
+  [ -s "${SSL_CA_CRT}" ] && [ -s "${SSL_CA_KEY}" ] || return 1
+  issuer=$(openssl x509 -in "${SSL_BUNDLE_T}" -noout -issuer 2>/dev/null); issuer="${issuer#issuer=}"
+  casubj=$(openssl x509 -in "${SSL_CA_CRT}" -noout -subject 2>/dev/null); casubj="${casubj#subject=}"
+  [ -n "${casubj}" ] && [ "${issuer}" = "${casubj}" ] || return 1
+  ! openssl x509 -in "${SSL_BUNDLE_T}" -noout -checkhost "${FQDN}" 2>/dev/null | grep -q 'does match certificate'
+}
+
+server_cert_usable() {
+  local cert key
+  openssl x509 -in "${SSL_BUNDLE_T}" -noout -checkhost "${FQDN}" 2>/dev/null | grep -q 'does match certificate' || return 1
+  cert=$(openssl x509 -in "${SSL_BUNDLE_T}" -noout -pubkey 2>/dev/null) || return 1
+  key=$(openssl pkey -in "${SSL_KEY_T}" -pubout 2>/dev/null) || return 1
+  [ -n "${cert}" ] && [ "${cert}" = "${key}" ]
+}
+
+# Copies of certificate and key (*.keep) while selfcert issues for a new FQDN.
+# The bundle copy comes last and goes first: while it exists both are complete.
+cert_keep() {
+  if [ -e "${SSL_BUNDLE_T}.keep" ]; then return 1; fi
+  if ( umask 077
+       cp -p "${SSL_KEY_T}" "${SSL_KEY_T}.keep.tmp" && mv -fT "${SSL_KEY_T}.keep.tmp" "${SSL_KEY_T}.keep" &&
+       cp -p "${SSL_BUNDLE_T}" "${SSL_BUNDLE_T}.keep.tmp" && mv -fT "${SSL_BUNDLE_T}.keep.tmp" "${SSL_BUNDLE_T}.keep" ) 2>>"${LOGFILE}"; then
+    return 0
+  fi
+  cert_keep_drop
+  return 1
+}
+cert_keep_drop() {
+  rm -f "${SSL_BUNDLE_T}.keep"
+  rm -f "${SSL_KEY_T}.keep" "${SSL_BUNDLE_T}.keep.tmp" "${SSL_KEY_T}.keep.tmp"
+}
+# both files are copied before the copies go, so that it can be repeated
+cert_keep_restore() {
+  if ( umask 077
+       cp -p "${SSL_KEY_T}.keep" "${SSL_KEY_T}.keep.tmp" && mv -fT "${SSL_KEY_T}.keep.tmp" "${SSL_KEY_T}" &&
+       cp -p "${SSL_BUNDLE_T}.keep" "${SSL_BUNDLE_T}.keep.tmp" && mv -fT "${SSL_BUNDLE_T}.keep.tmp" "${SSL_BUNDLE_T}" ) 2>>"${LOGFILE}"; then
+    cert_keep_drop
+    return 0
+  fi
+  return 1
+}
+
 # ── Certificates ──────────────────────────────────────────────────
+# copies left by a start that ended while issuing: restore them first
+if [ -e "${SSL_BUNDLE_T}.keep" ] && [ -e "${SSL_KEY_T}.keep" ]; then
+  if cert_keep_restore; then
+    log "A start of this container was ended while a server certificate was being issued: the certificate and the key that were in place before are back"
+  else
+    log "ERROR: a start of this container was ended while a server certificate was being issued, and the certificate and the key that were in place before could not be put back (${SSL_BUNDLE_T}.keep, ${SSL_KEY_T}.keep)"
+  fi
+elif [ "${ENABLE_KEYCLOAK:-false}" = "bundled" ] || [ ! -e "${SSL_BUNDLE_T}.keep" ]; then
+  # a lone copy of the key does not stay, whatever ENABLE_KEYCLOAK says now
+  cert_keep_drop
+fi
 if [ "${SSL_INSTALL_TYPE}" = "3" ]; then
   # Own certificate provided by the operator: keep the shared copy current
   owncert >>"${LOGFILE}" 2>&1 || log "WARNING: SSL_INSTALL_TYPE=3 but SSL_BUNDLE/SSL_KEY are not readable"
@@ -34,6 +91,24 @@ if [ -s "${SSL_BUNDLE_T}" ] && [ -s "${SSL_KEY_T}" ]; then
   if [ "${SSL_INSTALL_TYPE}" = "0" ] && { [ ! -s "${SSL_CA_CRT}" ] || builtin_cert_expiring; }; then
     log "Issuing the server certificate from the built-in CA"
     selfcert
+  fi
+  # grommunio Web itself calls https://FQDN/auth/ and verifies the certificate
+  if [ "${SSL_INSTALL_TYPE}" = "0" ] && [ "${ENABLE_KEYCLOAK}" = "bundled" ] && builtin_cert_other_name; then
+    log "The server certificate of the built-in CA does not name ${FQDN}: issuing a new one"
+    # selfcert replaces key and certificate one after the other, and the next
+    # start issues again only while FQDN is still the changed one: keep copies
+    if cert_keep; then
+      selfcert
+      if server_cert_usable; then
+        cert_keep_drop
+      elif cert_keep_restore; then
+        log "ERROR: the certificate that was in place stays: grommunio Web cannot complete a sign-in through Keycloak until the certificate names ${FQDN}"
+      else
+        log "ERROR: the certificate and the key that were in place could not be put back (${SSL_BUNDLE_T}.keep, ${SSL_KEY_T}.keep): the next start tries again"
+      fi
+    else
+      log "ERROR: could not keep a copy of the server certificate and its key, so no new certificate is issued for ${FQDN}. grommunio Web cannot complete a sign-in through Keycloak until the certificate names ${FQDN}"
+    fi
   fi
   chown gromox:gromox "${SSL_BUNDLE_T}" "${SSL_KEY_T}" 2>/dev/null || true
   chmod 0644 "${SSL_BUNDLE_T}"
@@ -335,7 +410,11 @@ fi
 
 # gromox-event runs as gromox (like its unit) and needs its queue
 chown -R gromox:gromox /var/lib/gromox/queue 2>/dev/null || true
-chown grodav:grodav /var/lib/grommunio-dav 2>/dev/null || true
+# grodav and grosync have fixed IDs (sysusers.conf); the "2026.11-" builds from
+# 202612172017 on had the two swapped. Take back what such a build wrote.
+chown -R grodav:grodav /var/lib/grommunio-dav /var/log/grommunio-dav 2>/dev/null || true
+chown -R grosync:grosync /var/log/grommunio-sync 2>/dev/null || true
+chgrp -R grosync /etc/grommunio-sync 2>/dev/null || true
 
 # ── Postfix ───────────────────────────────────────────────────────
 # _utf8mb4 introducer + explicit collation: the gromox columns are ascii and
@@ -558,6 +637,19 @@ if [ "${ENABLE_CHAT}" = "true" ] && [ -f "${CHAT_CONFIG}" ]; then
     log "WARNING: could not update ${CHAT_CONFIG}"
   fi
   rm -f "${CHAT_CONFIG}.tmp"
+  # The web client is package content on the chat data volume: an existing
+  # volume would serve a root.html whose scripts the image no longer has.
+  # Take it from the image on every start; client/plugins is runtime data.
+  CHAT_CLIENT_SEED="${SEED_DIR}/var/lib/grommunio-chat/client"
+  if [ -L /var/lib/grommunio-chat/client ]; then
+    # not through a link: its target would be emptied and given to grochat
+    log "WARNING: /var/lib/grommunio-chat/client is a symbolic link: the chat web client is not replaced by the one of the image"
+  elif [ -f "${CHAT_CLIENT_SEED}/root.html" ]; then
+    install -d -o grochat -g grochat -m 0700 /var/lib/grommunio-chat/client
+    find /var/lib/grommunio-chat/client -mindepth 1 -maxdepth 1 ! -name plugins -exec rm -rf {} +
+    cp -a "${CHAT_CLIENT_SEED}/." /var/lib/grommunio-chat/client/ \
+      || log "ERROR: could not copy the chat web client to /var/lib/grommunio-chat/client (volume full or read-only?); chat does not load in the browser until a start has copied it"
+  fi
   install -d -o grochat -g grochat /var/log/grommunio-chat
   touch /var/log/grommunio-chat/mattermost.log
   chown -R grochat:grochat /etc/grommunio-chat /var/lib/grommunio-chat /var/log/grommunio-chat 2>/dev/null || true
@@ -568,57 +660,600 @@ else
 fi
 
 # ── Keycloak ──────────────────────────────────────────────────────
-if [ "${ENABLE_KEYCLOAK}" = "true" ] ; then
-  # Fetch bearer public key from Keycloak JWKS endpoint
-  JWKS_URL="${KEYCLOAK_URL%/}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/certs"
-  JWKS_RESPONSE=$(curl -sf "${JWKS_URL}" || true)
-  BEARER_PUBKEY=""
-  if [ -n "${JWKS_RESPONSE}" ]; then
-    echo "${JWKS_RESPONSE}" \
-      | jq -r '[.keys[] | select(.alg=="RS256" and .use=="sig")][0].x5c[0]' \
-      | base64 -d > /tmp/keycloak_cert.der 2>/dev/null
-    BEARER_PUBKEY=$(openssl x509 -inform DER -in /tmp/keycloak_cert.der -pubkey -noout 2>/dev/null || true)
-    rm -f /tmp/keycloak_cert.der
-  fi
+# Sign-in of grommunio Web through Keycloak, operated elsewhere or bundled.
+# Once activated only ENABLE_KEYCLOAK=false brings the password login back:
+# a fallback would bypass a second factor configured in Keycloak.
+# Nothing here stops the start or writes a setting of gromox or of a mail
+# protocol: mail does not depend on the sign-in.
+KC_WEBCONF=/etc/gromox/keycloak.json
+KC_KEY=/etc/gromox/bearer_pubkey
+KC_MARKER=/etc/gromox/keycloak.active
+KC_ACCEPT=/etc/gromox/keycloak.accept-key
+KC_IMPORT=/etc/gromox/oidc-import.json
+KC_RUN=/run/gromox-keycloak
+KC_LOC=/etc/grommunio-common/nginx/locations.d/grommunio-keycloak.conf
+KC_ADMIN_LOC=/etc/grommunio-admin-common/nginx.d/grommunio-keycloak.conf
+KC_PROXY=/etc/grommunio-common/nginx/keycloak-proxy.inc
+# read before conf.d/grommunio*.conf, whose server blocks use its log format
+KC_HTTP=/etc/nginx/conf.d/00-grommunio-keycloak.conf
 
-  if [ -z "${BEARER_PUBKEY}" ]; then
-    log "WARNING: Could not fetch bearer public key from ${JWKS_URL}"
+# true when something is mounted at DIR or below it, or when that cannot be told
+kc_mounted() {
+  local dir mnt
+  if ! dir=$(realpath -e -- "$1" 2>/dev/null) || [ ! -r /proc/self/mountinfo ]; then
+    return 0
+  fi
+  while read -r _ _ _ _ mnt _; do
+    case "${mnt}" in "${dir}"|"${dir}"/*) return 0 ;; esac
+  done < /proc/self/mountinfo
+  return 1
+}
+
+# A directory in the place of a file goes with what it holds (nginx includes
+# by pattern and would not start), unless something is mounted there.
+kc_nginx_rm() {
+  local f
+  for f in "$@"; do
+    if [ ! -d "${f}" ] || [ -L "${f}" ]; then
+      rm -f "${f}"
+    elif ! kc_mounted "${f}" && rm -rf --preserve-root=all --one-file-system -- "${f}"; then
+      log "WARNING: ${f} was a directory and has been removed with what it held: it is the place of a web server file of Keycloak"
+    fi
+  done
+}
+
+kc_nginx_remove() { kc_nginx_rm "${KC_LOC}" "${KC_ADMIN_LOC}" "${KC_PROXY}" "${KC_HTTP}"; }
+
+# a key with neither marker nor origin note was put there by other means
+kc_key_own() { [ -e "${KC_MARKER}" ] || [ -e "${KC_KEY}.origin" ]; }
+
+# keycloak.json alone counts: written by an image that knew no marker
+kc_activated() { [ -e "${KC_MARKER}" ] || [ -e "${KC_WEBCONF}" ]; }
+
+kc_key_remove() {
+  rm -f "${KC_KEY}" "${KC_KEY}".tmp.* "${KC_ACCEPT}" "${KC_ACCEPT}".tmp.*
+  # a key that cannot be removed keeps its origin note: the next start retries
+  if [ ! -e "${KC_KEY}" ]; then rm -f "${KC_KEY}.origin" "${KC_KEY}.origin".tmp.*; fi
+}
+
+# what the sign-in keeps besides the key, keycloak.json and the marker
+kc_clear() {
+  enable_program keycloak-watch false
+  rm -f "${KC_WEBCONF}".tmp.* "${KC_IMPORT}" "${KC_IMPORT}".tmp.* "${KC_MARKER}".tmp.*
+  rm -rf "${KC_RUN}"
+  kc_nginx_remove
+}
+
+# /etc/gromox belongs to the account of the admin interface: temporary names
+# nobody can guess (mktemp), renames that never enter a directory (mv -T)
+
+# no redirection to the name itself: it would follow a link placed there
+kc_marker() {
+  local tmp
+  if [ -f "${KC_MARKER}" ] && [ ! -L "${KC_MARKER}" ]; then return 0; fi
+  rm -f "${KC_MARKER}".tmp.*
+  tmp=$(mktemp "${KC_MARKER}.tmp.XXXXXX" 2>/dev/null) || return 1
+  if mv -fT "${tmp}" "${KC_MARKER}" 2>/dev/null; then return 0; fi
+  rm -f "${tmp}"
+  return 1
+}
+
+# keycloak.json with {}: grommunio Web accepts no password and says that
+# sign-in is not available. Read by its php-fpm pool, which runs as groweb.
+kc_placeholder() {
+  local tmp
+  tmp=$(mktemp "${KC_WEBCONF}.tmp.XXXXXX" 2>/dev/null) || return 1
+  if printf '{}\n' > "${tmp}" && chown root:groweb "${tmp}" && chmod 0640 "${tmp}" && mv -fT "${tmp}" "${KC_WEBCONF}"; then
+    return 0
+  fi
+  rm -f "${tmp}"
+  return 1
+}
+
+# mailboxes that authenticate against LDAP; -1 when they cannot be counted
+kc_ldap_users() {
+  local n
+  n=$(MYSQL_PWD="${MYSQL_PASS}" timeout 3 mariadb --connect-timeout=2 -u "${MYSQL_USER}" -h "${MYSQL_HOST}" -N -B \
+        -e "SELECT COUNT(*) FROM users WHERE externid IS NOT NULL AND maildir<>''" "${MYSQL_DB}" 2>/dev/null)
+  case "${n}" in ''|*[!0-9]*) n=-1 ;; esac
+  echo "${n}"
+}
+
+# the tables gromox reads when it verifies a password
+KC_ACCOUNT_TABLES="users user_properties domains orgs orgparam default_orgparam altnames aliases"
+
+# kc_account_sql USER DATABASE PASSWORD, the three escaped for SQL already
+kc_account_sql() {
+  local t
+  printf "CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s';\n" "$1" "$3"
+  printf "ALTER USER '%s'@'%%' IDENTIFIED BY '%s';\n" "$1" "$3"
+  for t in ${KC_ACCOUNT_TABLES}; do
+    printf "GRANT SELECT ON \`%s\`.\`%s\` TO '%s'@'%%';\n" "$2" "${t}" "$1"
+  done
+}
+
+# Status 1 with the reason when NAME is in use elsewhere (the list holds the
+# defaults of the other containers) or ends in a blank the server would drop.
+kc_account_name() {
+  local entry part host user h u
+  case "$1" in
+    " "*|*" "|*[[:cntrl:]]*)
+      echo "a name that begins or ends with a blank or holds a control character, which the database server may take for another account"
+      return 1 ;;
+  esac
+  case "$1" in
+    root)
+      echo "the administrator of the database server"
+      return 1 ;;
+    mariadb.sys|mysql|healthcheck|mysql.sys|mysql.session|mysql.infoschema)
+      echo "an account of the database server itself"
+      return 1 ;;
+  esac
+  if [ "$1" = "${MYSQL_USER:-}" ]; then
+    echo "the account of gromox (MYSQL_USER)"
+    return 1
+  fi
+  for entry in CHAT:: FILES:files-db:grofiles OFFICE:office-db:groffice ARCHIVE:archive-db:groarchive KEYCLOAK:keycloak-db:grokeycloak; do
+    IFS=: read -r part host user <<< "${entry}"
+    h="${part}_MYSQL_HOST"; u="${part}_MYSQL_USER"
+    host="${!h:-${host}}"; user="${!u:-${user}}"
+    if [ -n "${host}" ] && [ "${host,,}" = "${MYSQL_HOST,,}" ] && [ "$1" = "${user}" ]; then
+      echo "the account that ${u} names on the same database server"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Read-only account of the bundled Keycloak on the gromox database: created as
+# database root, password set at every start (hence kc_account_name), nothing
+# revoked. No password in an argument list. Status 0 done, 1 statements not
+# run (KC_ACCOUNT_SAID: what the client said), 2 no answer, 3 name refused.
+KC_ACCOUNT_SAID=""
+kc_account() {
+  local name="${KEYCLOAK_GROMOX_MYSQL_USER:-grokeycloak_ro}" user db pass out rc line why off="" shown
+  local both="If the account is in place already, with the password Keycloak has for it (KEYCLOAK_GROMOX_MYSQL_PASS), nothing is lost; otherwise nobody can sign in through Keycloak until it is"
+  KC_ACCOUNT_SAID=""
+  if ! why=$(kc_account_name "${name}"); then
+    if ! kc_activated; then off="Keycloak sign-in stays off: "; fi
+    shown="${name//[[:cntrl:]]/?}"
+    log "ERROR: ${off}KEYCLOAK_GROMOX_MYSQL_USER names ${shown}, ${why}. gromox-core sets the password of the account that variable names at every start, so it has to be an account that nothing but the bundled Keycloak uses (default: grokeycloak_ro). Nothing was sent to the database, ${shown} is as it was"
+    return 3
+  fi
+  if [ -z "${MYSQL_ROOT_PASS:-}" ] || [ -z "${KEYCLOAK_GROMOX_MYSQL_PASS:-}" ]; then
+    log "ERROR: the account ${name} (KEYCLOAK_GROMOX_MYSQL_USER) of Keycloak on database ${MYSQL_DB} needs MYSQL_ROOT_PASS (to create it) and KEYCLOAK_GROMOX_MYSQL_PASS (its password); one of them is empty. ${both}"
+    return 1
+  fi
+  user=$(sql_esc "${name}")
+  db="${MYSQL_DB//\`/\`\`}"
+  pass=$(sql_esc "${KEYCLOAK_GROMOX_MYSQL_PASS}")
+  out=$(kc_account_sql "${user}" "${db}" "${pass}" |
+        MYSQL_PWD="${MYSQL_ROOT_PASS}" timeout 3 mariadb --connect-timeout=2 --default-character-set=utf8mb4 \
+          -h "${MYSQL_HOST}" -u root 2>&1); rc=$?
+  if [ "${rc}" -eq 0 ]; then
+    kc_account_rights "${name}" "${user}"
+    return 0
+  fi
+  # the client repeats the statement that failed: keep its ERROR line only
+  out="${out//"${pass}"/<password>}"
+  out="${out//"${KEYCLOAK_GROMOX_MYSQL_PASS}"/<password>}"
+  line=$(printf '%s\n' "${out}" | grep -m 1 '^ERROR ')
+  out=$(printf '%s\n' "${line:-${out}}" | head -n 1 | cut -c1-300)
+  if [ "${rc}" -eq 124 ]; then out="no answer within three seconds"; fi
+  log "ERROR: could not create or update the account ${name} (KEYCLOAK_GROMOX_MYSQL_USER) of Keycloak on database ${MYSQL_DB} as root@${MYSQL_HOST} (${out:-status ${rc}}). ${both}. The statements, for a database administrator where gromox-core cannot run them (the password is KEYCLOAK_GROMOX_MYSQL_PASS):"
+  while IFS= read -r line; do
+    log "  ${line}"
+  done < <(kc_account_sql "${user}" "${db}" "<password>")
+  if [ "${rc}" -eq 124 ]; then return 2; fi
+  KC_ACCOUNT_SAID="${out}"
+  return 1
+}
+
+# kc_account_rights NAME USER (USER: NAME escaped for SQL). WARNING when the
+# account has more than SELECT on its tables; nothing is taken away.
+kc_account_rights() {
+  local t tables="" grantee dbname out n_server n_db n_table n_column rest
+  for t in ${KC_ACCOUNT_TABLES}; do
+    tables+="${tables:+, }'${t}'"
+  done
+  # BINARY: account names differ by case for the server, not for this collation
+  grantee="BINARY CONCAT('''', '$2', '''@''%''')"
+  dbname=$(sql_esc "${MYSQL_DB}")
+  out=$(printf "SELECT (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = %s AND (PRIVILEGE_TYPE <> 'USAGE' OR IS_GRANTABLE = 'YES')), (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = %s), (SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = %s AND NOT (TABLE_SCHEMA = '%s' AND TABLE_NAME IN (%s) AND PRIVILEGE_TYPE = 'SELECT' AND IS_GRANTABLE = 'NO')), (SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = %s);\n" \
+          "${grantee}" "${grantee}" "${grantee}" "${dbname}" "${tables}" "${grantee}" |
+        MYSQL_PWD="${MYSQL_ROOT_PASS}" timeout 2 mariadb --connect-timeout=2 --default-character-set=utf8mb4 \
+          -h "${MYSQL_HOST}" -u root -N -B 2>/dev/null) || return 0
+  read -r n_server n_db n_table n_column rest <<< "${out}"
+  case "${n_server}${n_db}${n_table}${n_column}" in ''|*[!0-9]*) return 0 ;; esac
+  if [ -z "${n_column}" ] || [ -n "${rest}" ]; then return 0; fi
+  if [ $((10#${n_server} + 10#${n_db} + 10#${n_table} + 10#${n_column})) -gt 0 ]; then
+    log "WARNING: the account $1 of Keycloak has more rights on the database server ${MYSQL_HOST} than SELECT on its eight tables in database ${MYSQL_DB} (${n_server} for the whole server, ${n_db} on whole databases, ${n_table} on tables, ${n_column} on columns). The bundled Keycloak needs none of them, and gromox-core takes nothing away: a database administrator can, with REVOKE (SHOW GRANTS lists what the account has)"
+  fi
+  return 0
+}
+
+kc_account_reads() {
+  local name="${KEYCLOAK_GROMOX_MYSQL_USER:-grokeycloak_ro}" t sql=""
+  if [ -z "${KEYCLOAK_GROMOX_MYSQL_PASS:-}" ]; then return 1; fi
+  for t in ${KC_ACCOUNT_TABLES}; do
+    sql+="SELECT 1 FROM \`${t}\` LIMIT 0;"
+  done
+  MYSQL_PWD="${KEYCLOAK_GROMOX_MYSQL_PASS}" timeout 2 mariadb --connect-timeout=2 --default-character-set=utf8mb4 \
+    -h "${MYSQL_HOST}" -u "${name}" -N -B -e "${sql}" "${MYSQL_DB}" >/dev/null 2>&1
+}
+
+# Host names and realm in these files passed the checks of keycloak_settings;
+# RESOLVER did not: the caller lets "nginx -t" decide whether they are used.
+kc_nginx_write() {
+  local name="${KEYCLOAK_ORIGIN#https://}" admin rc=0
+  # rest of the request as written: a path without % ; # \ and an optional query
+  local raw='[^%;#\\\\?]*(\?.*)?$'
+  local realm_re="${KEYCLOAK_REALM//./\\.}"
+
+  cat > "${KC_HTTP}" <<'EOF' || rc=1
+# generated by gromox-container (ENABLE_KEYCLOAK=bundled)
+# Access log line of the Keycloak locations: without the query string, which
+# holds tokens in the sign-out request.
+log_format keycloak_noquery '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent "$http_user_agent"';
+# Request limit of the login pages of Keycloak, per client address.
+limit_req_zone $binary_remote_addr zone=keycloak_login:10m rate=5r/s;
+EOF
+
+  cat > "${KC_PROXY}" <<EOF || rc=1
+# generated by gromox-container: how this web server talks to the bundled
+# Keycloak. The variable makes nginx look the name up when a request arrives,
+# and the resolver line makes it forget the answer after five seconds: nginx
+# starts while that container is absent, answers 502 until it is there, and
+# finds it again when it comes back under another address.
+set \$keycloak_upstream http://${KEYCLOAK_HOST}:9080;
+proxy_pass \$keycloak_upstream;
+resolver ${RESOLVER} valid=5s ipv6=off;
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_connect_timeout 5s;
+# Keycloak believes these headers, from whoever reaches its port. Every one of
+# them is set here, so that nothing a client sends in them arrives there;
+# \$keycloak_host is set by the location and never comes from the request.
+proxy_set_header Host \$keycloak_host;
+proxy_set_header X-Forwarded-Host \$keycloak_host;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Forwarded-For \$remote_addr;
+proxy_set_header X-Real-IP \$remote_addr;
+proxy_set_header X-Forwarded-Port "";
+proxy_set_header X-Forwarded-Prefix "";
+proxy_set_header X-Forwarded-Ssl "";
+proxy_set_header X-Forwarded-Server "";
+proxy_set_header Forwarded "";
+proxy_buffer_size 128k;
+proxy_buffers 4 256k;
+proxy_busy_buffers_size 256k;
+EOF
+
+  cat > "${KC_LOC}" <<EOF || rc=1
+# generated by gromox-container (ENABLE_KEYCLOAK=bundled): the bundled
+# Keycloak on the public listener.
+#
+# Public is what a sign-in to grommunio Web needs of realm ${KEYCLOAK_REALM}:
+# its OpenID Connect endpoints, its login pages, its discovery document, and
+# the static files of the pages. Everything else below /auth/ answers 404:
+# the realm document, the account console, client registration, every other
+# realm, the administration console and its interface, health and metrics.
+#
+# nginx chooses a location by the decoded and normalised path, but passes the
+# path on as the client wrote it. A path that reads differently in the two
+# forms could reach another part of Keycloak than its location stands for.
+# So the request as written must begin with the published prefix, and its
+# path must not contain a percent sign, semicolon, number sign or backslash.
+#
+# These locations write their access log line without the query string. For
+# the same reason their own error answers (Keycloak not reachable, request
+# limit, not published) are the built-in pages of nginx: the error pages of
+# the server block are served by a location that logs the complete request
+# line. One error_page directive ends the inheritance; nothing here answers
+# 599. And the error log gets no message of theirs below "crit", because
+# such a message quotes the request line.
+location ^~ /auth/ {
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_page 599 /599.html;
+	return 404;
+}
+# A published location that ends in a slash makes nginx answer its address
+# without that slash with a redirect to it. These three addresses are not
+# published either: 404 like the rest.
+location = /auth/realms/${KEYCLOAK_REALM}/protocol/openid-connect {
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_page 599 /599.html;
+	return 404;
+}
+location = /auth/realms/${KEYCLOAK_REALM}/login-actions {
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_page 599 /599.html;
+	return 404;
+}
+location = /auth/resources {
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_page 599 /599.html;
+	return 404;
+}
+location ^~ /auth/realms/${KEYCLOAK_REALM}/protocol/openid-connect/ {
+	if (\$request_uri !~ "^/auth/realms/${realm_re}/protocol/openid-connect/${raw}") { return 404; }
+	set \$keycloak_host ${name};
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_log /var/log/nginx/nginx-error.log crit;
+	error_page 599 /599.html;
+	include ${KC_PROXY};
+}
+location ^~ /auth/realms/${KEYCLOAK_REALM}/login-actions/ {
+	if (\$request_uri !~ "^/auth/realms/${realm_re}/login-actions/${raw}") { return 404; }
+	set \$keycloak_host ${name};
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_log /var/log/nginx/nginx-error.log crit;
+	error_page 599 /599.html;
+	# the pages that take a password: 5 requests per second and client
+	# address, 100 more at once, then 429
+	limit_req zone=keycloak_login burst=100 nodelay;
+	limit_req_status 429;
+	include ${KC_PROXY};
+}
+location = /auth/realms/${KEYCLOAK_REALM}/.well-known/openid-configuration {
+	if (\$request_uri !~ "^/auth/realms/${realm_re}/\.well-known/openid-configuration(\?.*)?\$") { return 404; }
+	set \$keycloak_host ${name};
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_log /var/log/nginx/nginx-error.log crit;
+	error_page 599 /599.html;
+	include ${KC_PROXY};
+}
+location ^~ /auth/resources/ {
+	if (\$request_uri !~ "^/auth/resources/${raw}") { return 404; }
+	set \$keycloak_host ${name};
+	access_log /var/log/nginx/nginx-access.log keycloak_noquery;
+	error_log /var/log/nginx/nginx-error.log crit;
+	error_page 599 /599.html;
+	include ${KC_PROXY};
+}
+EOF
+
+  if [ "${KEYCLOAK_ADMIN_CONSOLE}" = "true" ] && [ -n "${KEYCLOAK_ADMIN_URL}" ]; then
+    admin="${KEYCLOAK_ADMIN_URL#https://}"
+    admin="${admin%/auth}"
+    cat > "${KC_ADMIN_LOC}" <<EOF || rc=1
+# generated by gromox-container (KEYCLOAK_ADMIN_CONSOLE=true): the
+# administration console of the bundled Keycloak, its interface and realm
+# master, on the TLS listener of the admin interface only. The plain listener
+# on port 8080, which the admin interface uses inside the container, reads
+# this file as well: there both locations answer 404.
+location = /auth {
+	if (\$scheme != "https") { return 404; }
+	# no query string in the access log here either
+	access_log /var/log/nginx/nginx-admin-access.log keycloak_noquery;
+	absolute_redirect off;
+	return 302 /auth/admin/;
+}
+location ^~ /auth/ {
+	if (\$scheme != "https") { return 404; }
+	set \$keycloak_host ${admin};
+	# no query string in the access log and no request line in the error
+	# log, as on the public listener
+	access_log /var/log/nginx/nginx-admin-access.log keycloak_noquery;
+	error_log /var/log/nginx/nginx-admin-error.log crit;
+	include ${KC_PROXY};
+	# The response headers of the admin interface (Content-Security-Policy,
+	# X-Frame-Options ...) must not be added to the pages of Keycloak, which
+	# bring their own. One add_header here ends the inheritance.
+	proxy_hide_header Strict-Transport-Security;
+	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+}
+EOF
   else
-    echo "${BEARER_PUBKEY}" > /etc/gromox/bearer_pubkey
-    chmod 644 /etc/gromox/bearer_pubkey
+    kc_nginx_rm "${KC_ADMIN_LOC}"
+  fi
+  return "${rc}"
+}
+
+kc_configure() {
+  local t0 errors line fetch redirect="" ldap=0 allow=false origin emerg cause import
+  local account=ok arc name off="" unless="" keyleft=0
+
+  # what this part may spend on Keycloak ends nine seconds from now
+  t0="${EPOCHREALTIME:-$(date +%s).000000}"
+  t0="${t0/[.,]/}"
+
+  # The messages of keycloak_settings name no secret value.
+  errors=$(mktemp 2>/dev/null) || errors=""
+  if [ -n "${errors}" ]; then
+    keycloak_settings 2>"${errors}"
+    while IFS= read -r line; do
+      if [ -n "${line}" ]; then log "${line}"; fi
+    done < "${errors}"
+    rm -f "${errors}"
+  else
+    keycloak_settings 2>/dev/null
   fi
 
-  PUBKEY_CLEAN=$(echo "${BEARER_PUBKEY}" | grep -v '^-----' | tr -d '\n')
-  jq -n \
-    --arg realm "${KEYCLOAK_REALM}" \
-    --arg url "${KEYCLOAK_URL}" \
-    --arg client "${KEYCLOAK_CLIENT_ID}" \
-    --arg secret "${KEYCLOAK_CLIENT_SECRET}" \
-    --arg pubkey "${PUBKEY_CLEAN}" \
-    '{
-      "realm": $realm,
-      "auth-server-url": $url,
-      "resource": $client,
-      "credentials": { "secret": $secret },
-      "confidential-port": 0,
-      "realm-public-key": $pubkey
-    }' > /etc/gromox/keycloak.json
-  # read by grommunio-web (php-fpm pool runs as groweb)
-  chmod 0640 /etc/gromox/keycloak.json
-  chown root:groweb /etc/gromox/keycloak.json 2>/dev/null || true
+  case "${KEYCLOAK_MODE:-invalid}" in
+    off)
+      # grommunio Web refuses passwords while keycloak.json exists, gromox
+      # accepts tokens while bearer_pubkey exists (removed only if kc_key_own)
+      if kc_key_own; then
+        kc_key_remove
+        if [ -e "${KC_KEY}" ]; then keyleft=1; fi
+      fi
+      kc_clear
+      rm -f "${KC_WEBCONF}" "${KC_MARKER}"
+      if [ "${keyleft}" = 1 ]; then
+        log "ERROR: Keycloak sign-in: off, but ${KC_KEY} could not be removed. gromox accepts the tokens that Keycloak signs for as long as that file exists. Remove it, or remove what protects it and restart gromox-core"
+      fi
+      if [ -e "${KC_WEBCONF}" ]; then
+        log "ERROR: Keycloak sign-in: off, but ${KC_WEBCONF} could not be removed. grommunio Web goes by that path: while it exists, grommunio Web accepts no password, and with the sign-in switched off gromox-core does not look after a sign-in through Keycloak either. Remove it, or remove what protects it and restart gromox-core: then grommunio Web uses password login"
+      else
+        log "Keycloak sign-in: off"
+      fi
+      return 0 ;;
+    external|bundled) ;;
+    *)
+      if kc_activated; then
+        # activated before: no way back to passwords but ENABLE_KEYCLOAK=false
+        kc_marker || log "ERROR: could not create ${KC_MARKER}"
+        kc_placeholder || log "ERROR: could not write ${KC_WEBCONF}"
+        kc_key_remove
+        kc_clear
+        log "ERROR: Keycloak sign-in: the settings cannot be used. grommunio Web accepts no password, and nobody can sign in to it until they are corrected. Password login needs ENABLE_KEYCLOAK=false and a restart of gromox-core."
+      else
+        if kc_key_own; then kc_key_remove; fi
+        kc_clear
+        rm -f "${KC_WEBCONF}"
+        log "Keycloak sign-in is off, grommunio Web uses password login"
+      fi
+      return 0 ;;
+  esac
 
-  jq --arg client "${KEYCLOAK_CLIENT_ID}" --arg fqdn "${FQDN}" \
-    '(.clientId, .name) = $client |
-     .description = "Client for \($client) SSO" |
-     .rootUrl = "https://\($fqdn)/" |
-     .adminUrl = "https://\($fqdn)/" |
-     .baseUrl = "https://\($fqdn)/" |
-     .redirectUris = ["https://\($fqdn)/*", "https://\($fqdn)/web/*"] |
-     .webOrigins = ["https://\($fqdn)"] |
-     .attributes["post.logout.redirect.uris"] = "https://\($fqdn)/"' \
-    /home/config/oidc-import.json > /etc/gromox/oidc-import.json
-else
-  rm -f /etc/gromox/keycloak.json /etc/gromox/oidc-import.json
+  fetch="${KEYCLOAK_URL%/}"
+  if [ "${KEYCLOAK_MODE}" = "bundled" ]; then
+    fetch="http://${KEYCLOAK_HOST}:9080/auth"
+    # the realm knows one address; grommunio Web would use the browser's name
+    redirect="${KEYCLOAK_ORIGIN}/web"
+    # the packages grommunio-keycloak and grommunio-auth bring a colliding /auth
+    rm -f /usr/share/grommunio-common/nginx/locations.d/grommunio-auth.conf \
+          /usr/share/grommunio-common/nginx/upstreams.d/grommunio-auth.conf
+
+    # mailboxes that authenticate against LDAP would be locked out
+    case "${KEYCLOAK_LDAP_USERS:-}" in
+      allow) allow=true ;;
+      "") ;;
+      *) log "WARNING: KEYCLOAK_LDAP_USERS is set to something other than allow: ignored" ;;
+    esac
+    ldap=$(kc_ldap_users)
+    if [ "${allow}" != "true" ] && [ "${ldap}" -gt 0 ]; then
+      if kc_activated; then
+        log "WARNING: ${ldap} mailboxes authenticate against LDAP. The bundled Keycloak verifies passwords against the grommunio user database only; these users cannot sign in to grommunio Web. Use a Keycloak server of your own with an LDAP user federation (ENABLE_KEYCLOAK=true). KEYCLOAK_LDAP_USERS=allow ends this warning."
+      else
+        log "ERROR: Keycloak sign-in stays off: ${ldap} mailboxes authenticate against LDAP. The bundled Keycloak verifies passwords against the grommunio user database only; these users could no longer sign in to grommunio Web. Use a Keycloak server of your own with an LDAP user federation (ENABLE_KEYCLOAK=true), or set KEYCLOAK_LDAP_USERS=allow."
+      fi
+    elif [ "${allow}" != "true" ] && [ "${ldap}" -lt 0 ] && ! kc_activated; then
+      log "ERROR: Keycloak sign-in stays off: the mailboxes that authenticate against LDAP could not be counted in database ${MYSQL_DB} on ${MYSQL_HOST}. The next start counts again; KEYCLOAK_LDAP_USERS=allow activates the sign-in without the count."
+    fi
+
+    # a first activation waits for the account: without it nobody could sign in
+    name="${KEYCLOAK_GROMOX_MYSQL_USER:-grokeycloak_ro}"
+    kc_account; arc=$?
+    case "${arc}" in
+      0) ;;
+      1)
+        if kc_account_reads; then
+          log "the account ${name} is in place all the same: it reads its tables in database ${MYSQL_DB} with KEYCLOAK_GROMOX_MYSQL_PASS, and Keycloak can verify passwords with it"
+        else
+          account=failed
+        fi ;;
+      3) account=refused ;;
+      *) account=failed ;;
+    esac
+    if [ "${account}" = "failed" ]; then
+      # only a start can set the account up: it alone has MYSQL_ROOT_PASS
+      if kc_activated; then
+        unless="unless the account is in place already, "
+      else
+        off="Keycloak sign-in stays off: "
+      fi
+      case "${KC_ACCOUNT_SAID}" in
+        *"ERROR 1146"*)
+          log "ERROR: ${off}the account ${name} of Keycloak is not complete, because a table it has to read does not exist in database ${MYSQL_DB} yet. gromox creates the tables of a newer version while it starts: restart gromox-core once its services are up, and that start completes the account" ;;
+        *)
+          log "ERROR: ${off}the account ${name} of Keycloak on database ${MYSQL_DB} could not be set up or checked (see the ERROR above). gromox-core does both only when it starts: ${unless}restart gromox-core once the cause is removed" ;;
+      esac
+    fi
+  fi
+
+  # settings for keycloak-watch, which does not get the client secret in its
+  # environment; jq takes it from $ENV, not from its argument list
+  if install -d -m 0700 -o root -g root "${KC_RUN}" &&
+     ( umask 077
+       jq -n --arg mode "${KEYCLOAK_MODE}" --arg fetch "${fetch}" --arg url "${KEYCLOAK_URL}" \
+             --arg realm "${KEYCLOAK_REALM}" --arg client "${KEYCLOAK_CLIENT_ID}" --arg redirect "${redirect}" \
+             --argjson ldap "${ldap}" --argjson allow "${allow}" --arg account "${account}" \
+         '{ mode: $mode, fetch: $fetch, url: $url, realm: $realm, ldap_users: $ldap, ldap_allow: $allow,
+            account: $account,
+            keycloak_json: ({ "realm": $realm,
+                              "auth-server-url": $url,
+                              "resource": $client,
+                              "credentials": { "secret": $ENV.KEYCLOAK_CLIENT_SECRET },
+                              "confidential-port": 0 }
+                            + (if $redirect == "" then {} else { "redirect-url": $redirect } end)
+                            + { "realm-public-key": "" }) }' > "${KC_RUN}/settings.json.tmp" ) &&
+     mv -fT "${KC_RUN}/settings.json.tmp" "${KC_RUN}/settings.json"; then
+    :
+  else
+    rm -f "${KC_RUN}/settings.json.tmp" "${KC_RUN}/settings.json"
+    enable_program keycloak-watch false
+    if kc_activated; then
+      log "ERROR: Keycloak sign-in: could not write ${KC_RUN}/settings.json; nothing looks after the sign-in of grommunio Web until the next start"
+    else
+      log "ERROR: Keycloak sign-in: could not write ${KC_RUN}/settings.json. Keycloak sign-in is off, grommunio Web uses password login"
+    fi
+    return 0
+  fi
+
+  if [ "${KEYCLOAK_MODE}" = "bundled" ]; then
+    if ! kc_nginx_write && { kc_nginx_remove; ! kc_nginx_write; }; then
+      kc_nginx_remove
+      log "ERROR: could not write the web server files for Keycloak: https://${KEYCLOAK_ORIGIN#https://}/auth/ is not served"
+    # without a certificate nginx accepts no configuration at all
+    elif [ -s "${SSL_BUNDLE_T}" ] && ! nginx -t >/dev/null 2>&1; then
+      emerg=$(nginx -t 2>&1 | grep -m 1 -F '[emerg]' | cut -c1-300)
+      kc_nginx_remove
+      if nginx -t >/dev/null 2>&1; then
+        log "ERROR: the web server does not accept the configuration for Keycloak (${emerg:-nginx -t failed}). It was removed again: https://${KEYCLOAK_ORIGIN#https://}/auth/ is not served"
+      else
+        # the cause lies elsewhere and is reported at the end of this script
+        kc_nginx_write || kc_nginx_remove
+      fi
+    fi
+    rm -f "${KC_IMPORT}" "${KC_IMPORT}".tmp.*
+  else
+    kc_nginx_remove
+    # client definition to import; grommunio Web sends exactly <origin>/web
+    origin="${KEYCLOAK_ORIGIN:-https://${FQDN}}"
+    rm -f "${KC_IMPORT}".tmp.*
+    import=$(mktemp "${KC_IMPORT}.tmp.XXXXXX" 2>/dev/null) || import=""
+    if [ -n "${import}" ] &&
+       jq --arg client "${KEYCLOAK_CLIENT_ID}" --arg origin "${origin}" \
+         '.clientId = $client
+          | .baseUrl = $origin + "/web/"
+          | .redirectUris = [$origin + "/web"]
+          | (.protocolMappers[] | select(.protocolMapper == "oidc-audience-mapper")
+             | .config["included.client.audience"]) = $client' \
+         /home/config/oidc-import.json > "${import}" && chmod 0644 "${import}" && mv -fT "${import}" "${KC_IMPORT}"; then
+      :
+    else
+      if [ -n "${import}" ]; then rm -f "${import}"; fi
+      log "WARNING: could not write ${KC_IMPORT}"
+    fi
+  fi
+
+  # the cause an earlier start noted is not the cause of this one
+  rm -f "${KC_RUN}/start.cause"
+  KEYCLOAK_WATCH_DEADLINE=$((t0 + 9000000)) /home/scripts/keycloak-watch.sh --start
+  enable_program keycloak-watch true
+
+  if [ -e "${KC_MARKER}" ]; then
+    if { [ -d "${KC_WEBCONF}" ] && [ ! -L "${KC_WEBCONF}" ]; } || { [ -d "${KC_KEY}" ] && [ ! -L "${KC_KEY}" ]; }; then
+      log "Keycloak sign-in: activated, but a directory is in the place of ${KC_WEBCONF} or ${KC_KEY}: nobody can sign in to grommunio Web until it is removed"
+    elif [ -s "${KC_KEY}" ]; then
+      log "Keycloak sign-in: active (server ${KEYCLOAK_URL}, realm ${KEYCLOAK_REALM})"
+    else
+      log "Keycloak sign-in: activated, waiting for a key from ${fetch}/realms/${KEYCLOAK_REALM}"
+    fi
+  elif [ -e "${KC_WEBCONF}" ]; then
+    # the activation could not be recorded: grommunio Web goes by the file
+    log "Keycloak sign-in: ${KC_WEBCONF} exists, but the sign-in could not be recorded as activated (see the ERROR line above): grommunio Web accepts no password while that file exists"
+  else
+    cause=$(head -n 1 "${KC_RUN}/start.cause" 2>/dev/null)
+    log "Keycloak sign-in: not active yet: ${cause:-keycloak-watch has not looked at Keycloak yet}; grommunio Web uses password login"
+  fi
+}
+
+# a first start runs this script twice: Keycloak only in the second run
+if [ -f /etc/gromox/.setup/entry_done ]; then
+  kc_configure
 fi
 
 # ── Let's Encrypt renewal ─────────────────────────────────────────

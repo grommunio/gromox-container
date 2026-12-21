@@ -1,10 +1,10 @@
 # Images and Helm chart for container.grommunio.com.
 #
-# Images are built and pushed on every release tag (the tag must equal the
-# chart's appVersion, e.g. 2026.11) for both channels:
+# Images are built and pushed on every git tag other than chart-<version>:
 #   container.grommunio.com/community/gromox-*   (public)
 #   container.grommunio.com/supported/gromox-*   (subscription repository)
-# The chart is linted on every change under charts/ and pushed as an OCI
+# Their tags follow the git tag, unlike the release tags of docs/REGISTRY.md.
+# The chart is linted on changes under charts/ or mariadb/ and pushed as an OCI
 # artifact to container.grommunio.com/community/charts on tags chart-<version>.
 #
 # Build and publish jobs run on a runner with a local docker daemon
@@ -20,7 +20,7 @@
 #   COSIGN_KEY                         type "File": cosign private key (signs
 #                                      every pushed image and the chart)
 #   COSIGN_PASSWORD                    password of COSIGN_KEY
-# The runner needs docker (with buildx), helm and cosign.
+# The runner needs docker (with buildx 0.15 or newer), helm, cosign, curl, git.
 stages: [lint, build, publish]
 
 variables:
@@ -29,14 +29,14 @@ variables:
 
 .helm-image: &helm-image
   image:
-    name: alpine/helm:3.19.0
+    name: alpine/helm:3.22.2
     entrypoint: [""]
 
 lint-shell:
   stage: lint
   image: koalaman/shellcheck-alpine:stable
   script:
-    - shellcheck -S error common/helpers common/ssl_setup common/*.sh gromox-*/*.sh gromox-core/scripts/*.sh tools/*.sh
+    - shellcheck -S error common/helpers common/ssl_setup common/*.sh gromox-*/*.sh gromox-core/scripts/*.sh gromox-core/scripts/keycloak-accept-key tools/*.sh
   rules:
     - changes: [common/**, gromox-*/**, tools/**]
 
@@ -46,17 +46,35 @@ lint-chart:
   script:
     - helm lint --strict charts/grommunio --set grommunio.fqdn=mail.example.com --set grommunio.domain=example.com
     - |
+      listed=$(sed -n 's/^ *image: *//p' charts/grommunio/Chart.yaml | sort -u)
+      used=$(helm template t charts/grommunio --set grommunio.fqdn=mail.example.com --set grommunio.domain=example.com | sed -n 's/^ *image: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | sort -u)
+      if [ -z "$used" ] || [ "$listed" != "$used" ]; then
+        echo "artifacthub.io/images in charts/grommunio/Chart.yaml:"; echo "$listed"
+        echo "images of the default values:"; echo "$used"
+        exit 1
+      fi
+    # mariadb is published under its base image tag, which the chart must name
+    - |
+      base=$(sed -n 's/^ARG MARIADB_IMAGE=//p' mariadb/Dockerfile | sed -e 's/@.*$//' -e 's/^.*\///' | sed -n 's/^[^:]*:\(.*\)$/\1/p')
+      listed=$(sed -n 's/^ *image: *.*\/mariadb:\(.*\)$/\1/p' charts/grommunio/Chart.yaml)
+      if [ -z "$base" ] || [ "$base" != "$listed" ]; then
+        echo "mariadb/Dockerfile: the base image has the tag '$base'"
+        echo "artifacthub.io/images in charts/grommunio/Chart.yaml: the mariadb image has the tag '$listed'"
+        exit 1
+      fi
+    - |
       for v in "" \
         "--set tls.mode=certManager --set tls.certManager.issuerRef.name=x" \
         "--set mariadb.enabled=false --set externalDatabase.host=db --set externalDatabase.manage=true --set externalDatabase.adminSecret=s" \
         "--set ingress.enabled=true --set ingress.realIpFrom[0]=10.0.0.0/8 --set networkPolicy.ingressController.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx --set ingress.admin.enabled=true --set ingress.admin.host=admin.example.com" \
         "--set features.archive.enabled=false --set features.files.enabled=false --set features.office.enabled=false --set features.chat.enabled=false" \
         "--set backup.enabled=true --set service.core.type=ClusterIP --set service.core.externalIPs[0]=203.0.113.1" \
-        "--set global.edition=supported --set global.imageCredentials.username=robot\$supported+customer-1234 --set global.imageCredentials.password=x"; do
+        "--set global.edition=supported --set global.imageCredentials.username=robot\$supported+customer-1234 --set global.imageCredentials.password=x" \
+        "--set global.imageBuild=202612190110 --set grommunio.messageSizeLimit=52428800"; do
         helm template t charts/grommunio --set grommunio.fqdn=mail.example.com --set grommunio.domain=example.com $v > /dev/null
       done
   rules:
-    - changes: [charts/**]
+    - changes: [charts/**, mariadb/**]
 
 .publish-base:
   tags: [grommunio-container-build]
@@ -74,6 +92,8 @@ lint-chart:
   script:
     - BUILD_ID="$(date -u +%Y%m%d%H%M)"
     - tools/publish-images.sh -r "$REGISTRY" -s staging -c "$CHANNEL" -t "$CI_COMMIT_TAG" -b "$BUILD_ID" --latest --no-cache core archive office
+    # Keycloak in its own call: the images above are published even if it fails
+    - tools/publish-images.sh -r "$REGISTRY" -s staging -c "$CHANNEL" -t "$CI_COMMIT_TAG" -b "$BUILD_ID" --latest --no-cache keycloak
   rules:
     - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG !~ /^chart-/
 
@@ -88,6 +108,8 @@ build-supported:
 publish-chart:
   extends: .publish-base
   stage: publish
+  # the chart is not published while an image of either edition is missing
+  variables: { IMAGE_EDITIONS: "community supported" }
   script:
     - export HELM_REGISTRY_CONFIG="$DOCKER_CONFIG/config.json"
     - tools/publish-chart.sh -r "$REGISTRY" -s staging -p community -v "${CI_COMMIT_TAG#chart-}"

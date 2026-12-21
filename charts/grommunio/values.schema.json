@@ -46,6 +46,20 @@
             "supported"
           ]
         },
+        "imageBuild": {
+          "description": "Build id (YYYYMMDDhhmm) of the images, empty = release tag",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^([0-9]{12})?$"
+            },
+            {
+              "type": "integer",
+              "minimum": 100000000000,
+              "maximum": 999999999999
+            }
+          ]
+        },
         "imageCredentials": {
           "type": "object",
           "properties": {
@@ -104,6 +118,12 @@
         },
         "relayhost": {
           "type": "string"
+        },
+        "messageSizeLimit": {
+          "description": "Largest message postfix accepts, in bytes (0 = unlimited)",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999999999999999
         },
         "indexSchedule": {
           "type": "string"
@@ -187,6 +207,13 @@
         },
         "values": {
           "type": "object",
+          "properties": {
+            "ADMIN_PASS": {
+              "description": "grommunio admin password; the admin API rejects fewer than 6 characters",
+              "type": "string",
+              "minLength": 6
+            }
+          },
           "additionalProperties": {
             "type": "string"
           }
@@ -782,7 +809,8 @@
             "Never"
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "toggle": {
       "type": "object",

@@ -9,4 +9,7 @@ gromox-files
 var.local.env
 gromox_letsencrypt/
 variables_data/
+docker-compose.override.yml
+.env
+backup/
 __pycache__/

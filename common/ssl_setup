@@ -29,29 +29,102 @@ trust_shared_cert()
   fi
 }
 
+# selfcert: server certificate for FQDN from the built-in CA (created when
+# missing). The files change only when every step succeeded, else status 1.
+# A CN holds 64 characters at most: CA name and CN carry the beginning of a
+# longer FQDN, the subject alternative name all of it.
 selfcert()
 {
-  local csr ext
-  if [ ! -s "${SSL_CA_KEY}" ] || [ ! -s "${SSL_CA_CRT}" ]; then
-    openssl req -x509 -new -nodes -newkey rsa:3072 -sha256 -days 3650 \
-            -keyout "${SSL_CA_KEY}" -out "${SSL_CA_CRT}" \
-            -subj "/CN=grommunio container CA (${FQDN})" \
-            -addext "basicConstraints = critical, CA:TRUE, pathlen:0" \
-            -addext "keyUsage = critical, keyCertSign, cRLSign" >>"${LOGFILE}" 2>&1
-    chmod 0600 "${SSL_CA_KEY}"
-    chmod 0644 "${SSL_CA_CRT}"
+  local tmp="${SSL_DIR}/.selfcert.tmp" cakey="${SSL_CA_KEY}" cacrt="${SSL_CA_CRT}"
+  local newca=0 why="" unchanged=1 pub i j
+  local -a new old
+
+  # every step runs only while none has failed; ${why} names the first failure
+  { rm -rf "${tmp}" && mkdir -m 0700 "${tmp}"; } 2>>"${LOGFILE}" || why="${tmp} could not be created"
+
+  if [ -z "${why}" ] && { [ ! -s "${SSL_CA_KEY}" ] || [ ! -s "${SSL_CA_CRT}" ]; }; then
+    newca=1; cakey="${tmp}/ca.key"; cacrt="${tmp}/ca.pem"
+    { openssl req -x509 -new -nodes -newkey rsa:3072 -sha256 -days 3650 \
+              -keyout "${cakey}" -out "${cacrt}" \
+              -subj "/CN=grommunio container CA (${FQDN:0:39})" \
+              -addext "basicConstraints = critical, CA:TRUE, pathlen:0" \
+              -addext "keyUsage = critical, keyCertSign, cRLSign" &&
+        chmod 0600 "${cakey}" && chmod 0644 "${cacrt}"; } >>"${LOGFILE}" 2>&1 ||
+      why="the CA could not be created"
   fi
-  csr=$(mktemp); ext=$(mktemp)
-  printf 'subjectAltName = DNS:%s, DNS:autodiscover.%s\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature, keyEncipherment\nextendedKeyUsage = serverAuth\n' \
-         "${FQDN}" "${DOMAIN}" > "${ext}"
-  openssl req -new -nodes -newkey rsa:3072 -sha256 -keyout "${SSL_KEY_T}" -out "${csr}" \
-          -subj "/CN=${FQDN}" >>"${LOGFILE}" 2>&1
-  openssl x509 -req -in "${csr}" -CA "${SSL_CA_CRT}" -CAkey "${SSL_CA_KEY}" -CAcreateserial \
-          -days 3650 -sha256 -extfile "${ext}" -out "${SSL_BUNDLE_T}" >>"${LOGFILE}" 2>&1
-  cat "${SSL_CA_CRT}" >> "${SSL_BUNDLE_T}"
-  rm -f "${csr}" "${ext}" "${SSL_DIR}/ca.srl"
-  chmod 0600 "${SSL_KEY_T}"
+  [ -n "${why}" ] || printf 'subjectAltName = DNS:%s, DNS:autodiscover.%s\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature, keyEncipherment\nextendedKeyUsage = serverAuth\n' \
+         "${FQDN}" "${DOMAIN}" 2>>"${LOGFILE}" > "${tmp}/server.ext" ||
+    why="${tmp}/server.ext could not be written"
+  [ -n "${why}" ] || openssl req -new -nodes -newkey rsa:3072 -sha256 -keyout "${tmp}/server.key" -out "${tmp}/server.csr" \
+          -subj "/CN=${FQDN:0:64}" >>"${LOGFILE}" 2>&1 ||
+    why="the key and the certificate request could not be created"
+  # random serial number; its file stays in the work directory
+  [ -n "${why}" ] || openssl x509 -req -in "${tmp}/server.csr" -CA "${cacrt}" -CAkey "${cakey}" \
+          -CAserial "${tmp}/ca.srl" -CAcreateserial \
+          -days 3650 -sha256 -extfile "${tmp}/server.ext" -out "${tmp}/server.pem" >>"${LOGFILE}" 2>&1 ||
+    why="the CA (${SSL_CA_KEY}, ${SSL_CA_CRT}) could not sign the certificate"
+
+  [ -n "${why}" ] || { pub=$(openssl pkey -in "${tmp}/server.key" -pubout 2>>"${LOGFILE}") && [ -n "${pub}" ] &&
+      [ "${pub}" = "$(openssl x509 -in "${tmp}/server.pem" -noout -pubkey 2>>"${LOGFILE}")" ]; } ||
+    why="the new certificate does not belong to the new key"
+  [ -n "${why}" ] || openssl verify -no-CApath -no-CAstore -partial_chain -CAfile "${cacrt}" "${tmp}/server.pem" >>"${LOGFILE}" 2>&1 ||
+    why="the new certificate does not verify against ${SSL_CA_CRT}"
+  [ -n "${why}" ] || openssl x509 -in "${tmp}/server.pem" -noout -checkhost "${FQDN}" 2>>"${LOGFILE}" | grep -q 'does match certificate' ||
+    why="the new certificate does not name ${FQDN}"
+  [ -n "${why}" ] || { cat "${tmp}/server.pem" "${cacrt}" > "${tmp}/server-bundle.pem" &&
+      chmod 0600 "${tmp}/server.key" && chmod 0644 "${tmp}/server-bundle.pem"; } 2>>"${LOGFILE}" ||
+    why="${tmp}/server-bundle.pem could not be written"
+
+  # Renamed into place, never onto a directory; what is replaced comes back
+  # when a file cannot be replaced. Last goes the file whose absence makes
+  # the next start call selfcert again: ca.pem of a new CA with a certificate
+  # in place, the certificate with none, the key when only the key is missing.
+  if [ -z "${why}" ]; then
+    new=("${tmp}/server.key" "${tmp}/server-bundle.pem"); old=("${SSL_KEY_T}" "${SSL_BUNDLE_T}")
+    if [ -s "${SSL_BUNDLE_T}" ] && [ ! -s "${SSL_KEY_T}" ]; then
+      new=("${tmp}/server-bundle.pem" "${tmp}/server.key"); old=("${SSL_BUNDLE_T}" "${SSL_KEY_T}")
+    fi
+    if [ "${newca}" = 1 ] && [ -s "${SSL_BUNDLE_T}" ] && [ -s "${SSL_KEY_T}" ]; then
+      new+=("${tmp}/ca.key" "${tmp}/ca.pem"); old+=("${SSL_CA_KEY}" "${SSL_CA_CRT}")
+    elif [ "${newca}" = 1 ]; then
+      new=("${tmp}/ca.key" "${tmp}/ca.pem" "${new[@]}"); old=("${SSL_CA_KEY}" "${SSL_CA_CRT}" "${old[@]}")
+    fi
+    for i in "${!old[@]}"; do
+      if [ -d "${old[i]}" ]; then
+        why="${old[i]} is a directory"; break
+      elif [ -f "${old[i]}" ] && ! cp -p "${old[i]}" "${tmp}/old.${i}" 2>>"${LOGFILE}"; then
+        why="no copy of ${old[i]} could be kept"; break
+      fi
+    done
+  fi
+  if [ -z "${why}" ]; then
+    for i in "${!old[@]}"; do
+      mv -fT "${new[i]}" "${old[i]}" 2>>"${LOGFILE}" && continue
+      why="${old[i]} could not be replaced"
+      for ((j = i - 1; j >= 0; j--)); do
+        if [ -f "${tmp}/old.${j}" ]; then
+          mv -fT "${tmp}/old.${j}" "${old[j]}" 2>>"${LOGFILE}" || unchanged=0
+        else
+          rm -f "${old[j]}" 2>>"${LOGFILE}" || unchanged=0
+        fi
+      done
+      break
+    done
+  fi
+
+  if [ -n "${why}" ]; then
+    if [ "${unchanged}" = 1 ]; then
+      rm -rf "${tmp}" 2>/dev/null || true
+      why="${why}; the files in ${SSL_DIR} are as they were"
+    else
+      why="${why}, and what was replaced before could not be put back (copies in ${tmp})"
+    fi
+    logmsg "ERROR: the built-in CA could not issue a certificate for ${FQDN}: ${why}, see ${LOGFILE}"
+    return 1
+  fi
+  rm -rf "${tmp}" 2>/dev/null || true
   trust_shared_cert
+  return 0
 }
 
 # true when the shared certificate was issued by the built-in CA and expires

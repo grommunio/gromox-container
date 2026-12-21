@@ -22,7 +22,15 @@ capabilities:
   ownership of persistent data, root processes reading service-owned files
 * `KILL`: supervisord signalling programs running as other users
 * `AUDIT_WRITE`: PAM (`su`, `sudo`, saslauthd) writes audit records
-* `NET_BIND_SERVICE` is not needed: every listener uses a port above 1024
+* `NET_BIND_SERVICE` is not in the list. One listener uses a port below
+  1024: gromox-delivery-queue takes the mail from postfix on `127.0.0.1:24`
+  and binds that port as root. The core pod therefore sets the sysctl
+  `net.ipv4.ip_unprivileged_port_start` to `0`, one of the safe sysctls that
+  the baseline level allows; with the kernel default of 1024 the bind is
+  refused and the pod does not become Ready. Where pods may not set this
+  sysctl, add `NET_BIND_SERVICE` to `podSecurity.capabilities.add` instead:
+  the chart then leaves the sysctl out. All other listeners use ports above
+  1024.
 * no host namespaces, no hostPath, no privileged mode
 
 This matches the Pod Security Standards level baseline. Enforce baseline and
@@ -49,6 +57,12 @@ OpenShift: the application pods need the `anyuid` SCC.
 * The MariaDB root password is a separate Secret and is mounted only into the
   MariaDB pod and the `db-sync`/backup Jobs; the core pod receives it only when
   `maintenance.clearDbs=true`.
+* The `db-sync` hook runs before the Secrets of the release are created or
+  updated and gets copies of its own: `<release>-db-sync` with the database
+  passwords (not with `secrets.existingSecret`) and, with
+  `global.imageCredentials`, the pull Secret `<release>-db-sync-registry`.
+  Helm removes both when the hook has succeeded. After a failed hook they
+  stay until the next upgrade; `helm uninstall` does not remove them.
 * The containers `unset` every secret variable before starting supervisord,
   so service processes do not carry them in their environment.
 * TLS key: Secret mounted `0400`, copied into an emptyDir with the ownership
@@ -72,6 +86,29 @@ OpenShift: the application pods need the `anyuid` SCC.
 * Behind an Ingress the core nginx trusts `X-Forwarded-For` only from
   `network.trustedProxyCIDRs`; narrow this list in multi-tenant clusters.
 
+## Single sign-on
+
+The chart contains no Keycloak server. `features.keycloak.enabled: true`
+signs grommunio Web in through a Keycloak server that you operate
+(`features.keycloak.url`, `realm` and `clientId`; the client secret is the
+key `KEYCLOAK_CLIENT_SECRET` of the chart Secret). The Keycloak container
+that the docker-compose deployment can run (`ENABLE_KEYCLOAK=bundled`) is
+not part of the chart.
+
+* Single sign-on changes the browser sign-in of grommunio Web. Mail clients
+  are not affected: IMAP, POP3, SMTP, ActiveSync, Outlook (MAPI/HTTP, EWS)
+  and CalDAV/CardDAV keep accepting the mailbox password. A second factor
+  configured in Keycloak therefore protects the browser sign-in only.
+* gromox opens the mailbox whose address, alias or alternative name equals
+  the claim `email` of a token, and it accepts every token of the realm. Use
+  a realm of its own for the mail system, in which users cannot register
+  themselves and cannot change their e-mail address, and in which no
+  identity provider supplies unverified addresses. Whoever can administer
+  that realm can sign in as any user.
+* Once the sign-in is activated, grommunio Web accepts no password until
+  `features.keycloak.enabled` is `false` again, also while the Keycloak
+  server does not answer.
+
 ## Supply chain
 
 * Images: `container.grommunio.com/{community,supported}/gromox-{core,archive,office}`,
@@ -84,7 +121,7 @@ OpenShift: the application pods need the `anyuid` SCC.
   cosign; the registry serves only signed images. Verify with
   `cosign verify --key cosign.pub <image>` (key and fingerprint: `docs/REGISTRY.md`
   in the gromox-container repository) or enforce in the cluster with Kyverno
-  `verifyImages` / Sigstore policy-controller.
+  (`ImageValidatingPolicy`) or the Sigstore policy-controller.
 * Supported-edition pull credentials are the customer's grommunio
   subscription credentials, limited to pull and valid while the subscription
   is active. Prefer a self-managed `imagePullSecrets`
@@ -92,6 +129,10 @@ OpenShift: the application pods need the `anyuid` SCC.
   Helm release.
 * MariaDB: `container.grommunio.com/community/mariadb`, the official
   `docker.io/library/mariadb` image (pinned minor version) with the current
-  Ubuntu security updates and without gosu, rebuilt daily from `mariadb/Dockerfile`.
+  Ubuntu security updates, without gosu and without the packages MariaDB does
+  not use at run time (package manager, GnuPG, GnuTLS, SQLite, lsof, login,
+  passwd, adduser, dash), rebuilt daily from `mariadb/Dockerfile`. A scanner
+  can still list vulnerabilities in packages of the base image for which
+  Ubuntu has not released an update.
 * Chart: OCI artifact, signed with cosign like the images:
   `cosign verify --key cosign.pub container.grommunio.com/community/charts/grommunio:<version>`.

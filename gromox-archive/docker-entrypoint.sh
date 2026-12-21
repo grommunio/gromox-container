@@ -33,7 +33,7 @@ done
 
 for v in ARCHIVE_MYSQL_PASS ARCHIVE_ADMIN_PASS ARCHIVE_AUDIT_PASS; do
   case "${!v:-}" in
-    admin|grommunio|grommunioArchiveAdmin|grommunioArchiveAuditor|Lu3s3WmFxXghtLwJnuqN)
+    'Grommunio123!'|admin|grommunio|grommunioArchiveAdmin|grommunioArchiveAuditor|Lu3s3WmFxXghtLwJnuqN)
       echo "WARNING: ${v} still has a default value - change it in var.local.env before exposing this host" >&2 ;;
   esac
 done
@@ -71,7 +71,7 @@ enable_program cert-watch "${CERT_WATCH}"
 
 # Secrets are only needed by the scripts above; do not hand them to every
 # supervised process (they would be visible in /proc/*/environ).
-unset MYSQL_PASS MYSQL_ROOT_PASS CHAT_MYSQL_PASS FILES_MYSQL_PASS OFFICE_MYSQL_PASS ARCHIVE_MYSQL_PASS \
-      ADMIN_PASS CHAT_ADMIN_PASS FILES_ADMIN_PASS ARCHIVE_ADMIN_PASS ARCHIVE_AUDIT_PASS KEYCLOAK_CLIENT_SECRET SSL_PASS OFFICE_JWT_SECRET
+# shellcheck disable=SC2086
+unset ${SECRET_VARS}
 
 exec /usr/local/bin/supervisord -n -c /etc/supervisord.conf
